@@ -1,0 +1,292 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, KIND_LABEL, KIND_ORDER, type Change, type Course, type CourseEvent, type Kind, type SourceRow, type SyncStatus } from './api.ts';
+import { DatesPane, ReviewPane } from './Dates.tsx';
+import { Detail } from './Detail.tsx';
+import { EventDetail } from './EventDetail.tsx';
+import { fileTypeLabel, fmtAgo, fmtDate, fmtDay, fmtSize } from './util.ts';
+
+// One pigment per course, used everywhere that course appears.
+const PIGMENTS = ['#1f4fbf', '#17795b', '#b4233c', '#a8730a', '#6a3fa3', '#0f7c8f'];
+
+// `sourceId` is the selected item: an event in the dates and review views, a Canvas item elsewhere.
+type Route = { view: 'dates' | 'review' | 'changes' | 'course'; courseId: number | null; sourceId: number | null };
+
+function readRoute(): Route {
+  const [, view, a, b] = location.hash.split('/');
+  if (view === 'course') return { view: 'course', courseId: Number(a) || null, sourceId: Number(b) || null };
+  if (view === 'changes' || view === 'review') return { view, courseId: null, sourceId: Number(a) || null };
+  return { view: 'dates', courseId: null, sourceId: Number(a) || null };
+}
+const href = (r: Partial<Route> & { view: Route['view'] }) =>
+  r.view === 'course' ? `#/course/${r.courseId}${r.sourceId ? `/${r.sourceId}` : ''}` : `#/${r.view}${r.sourceId ? `/${r.sourceId}` : ''}`;
+
+/** "Compiler Design (100/9103)" → "Compiler Design" */
+const courseTitle = (c: Course) => c.name.replace(/\s*\(\d+\/\d+\)\s*$/, '');
+
+export function App() {
+  const [route, setRoute] = useState(readRoute);
+  const [courses, setCourses] = useState<Course[] | null>(null);
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [events, setEvents] = useState<CourseEvent[]>([]);
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0); // bumps after a sync so panes reload
+
+  useEffect(() => {
+    const on = () => setRoute(readRoute());
+    addEventListener('hashchange', on);
+    return () => removeEventListener('hashchange', on);
+  }, []);
+
+  useEffect(() => {
+    Promise.all([api.courses(), api.changes(), api.sync(), api.events()])
+      .then(([c, ch, s, ev]) => (setCourses(c), setChanges(ch), setStatus(s), setEvents(ev), setError(null)))
+      .catch((e: Error) => setError(e.message));
+  }, [version]);
+
+  // While a sync runs, poll; when it ends, reload everything.
+  useEffect(() => {
+    if (!status?.running) return;
+    const t = setInterval(async () => {
+      const s = await api.sync().catch(() => null);
+      if (!s) return;
+      setStatus(s);
+      if (!s.running) setVersion((v) => v + 1);
+    }, 2000);
+    return () => clearInterval(t);
+  }, [status?.running]);
+
+  const pigment = useMemo(() => {
+    const map = new Map<number, string>();
+    (courses ?? []).filter((c) => c.enabled).forEach((c, i) => map.set(c.id, PIGMENTS[i % PIGMENTS.length]));
+    return (id: number) => map.get(id) ?? '#5b6470';
+  }, [courses]);
+
+  const reloadEvents = useCallback(() => api.events().then(setEvents), []);
+  const toReview = events.filter((e) => e.needs_review).length;
+  const isEventView = route.view === 'dates' || route.view === 'review';
+  const active = (courses ?? []).filter((c) => c.enabled);
+  const course = active.find((c) => c.id === route.courseId) ?? null;
+
+  return (
+    <div className={`app ${route.sourceId ? 'has-detail' : ''} ${route.view === 'dates' ? 'wide-list' : ''}`}>
+      <nav className="rail" aria-label="Courses">
+        <a className="brand" href="#/dates">
+          Easel
+        </a>
+        <a className="rail-link" href="#/dates" aria-current={route.view === 'dates' ? 'page' : undefined}>
+          <span>Dates</span>
+        </a>
+        <a className="rail-link" href="#/review" aria-current={route.view === 'review' ? 'page' : undefined}>
+          <span>To review</span>
+          {toReview > 0 && <span className="count">{toReview}</span>}
+        </a>
+        <a className="rail-link" href="#/changes" aria-current={route.view === 'changes' ? 'page' : undefined}>
+          <span>What changed</span>
+          {changes.length > 0 && <span className="count">{changes.length}</span>}
+        </a>
+        <h2 className="rail-heading">Courses</h2>
+        <ul className="course-list">
+          {active.map((c) => (
+            <li key={c.id}>
+              <a href={href({ view: 'course', courseId: c.id })} aria-current={course?.id === c.id ? 'page' : undefined}>
+                <span className="chip" style={{ background: pigment(c.id) }} aria-hidden />
+                <span>
+                  <span className="course-code">{c.code}</span>
+                  <span className="course-name">{courseTitle(c)}</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        <SyncControl status={status} onStart={() => api.startSync().then(setStatus)} />
+      </nav>
+
+      <main className="list-pane">
+        {error ? (
+          <div className="empty">
+            <h2>Can't reach the Easel server</h2>
+            <p>{error}. Start it with <code>npm run dev</code> and reload.</p>
+          </div>
+        ) : !courses ? null : route.view === 'course' && course ? (
+          <CoursePane key={`${course.id}-${version}`} course={course} color={pigment(course.id)} selected={route.sourceId} />
+        ) : route.view === 'changes' ? (
+          <ChangesPane changes={changes} courses={active} pigment={pigment} selected={route.sourceId} hasSynced={Boolean(status?.last)} />
+        ) : route.view === 'review' ? (
+          <ReviewPane events={events} pigment={pigment} selected={route.sourceId} onDecide={(id, status) => api.updateEvent(id, { status }).then(reloadEvents)} />
+        ) : (
+          <DatesPane events={events} pigment={pigment} selected={route.sourceId} />
+        )}
+      </main>
+
+      <section className="detail-pane" aria-label="Details">
+        {route.sourceId && isEventView ? (
+          <EventDetail key={`${route.sourceId}-${version}`} id={route.sourceId} pigment={pigment} backHref={href({ view: route.view })} onChanged={reloadEvents} />
+        ) : route.sourceId ? (
+          <Detail
+            key={`${route.sourceId}-${version}`}
+            id={route.sourceId}
+            pigment={pigment}
+            backHref={href({ view: route.view, courseId: route.courseId })}
+            linkTo={(id) => href({ view: route.view, courseId: route.courseId, sourceId: id })}
+          />
+        ) : (
+          <div className="empty quiet">
+            <p>{isEventView ? 'Choose a date to see where it comes from and to confirm or correct it.' : 'Choose an item to see what it says, what it links to, and how it has changed.'}</p>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SyncControl({ status, onStart }: { status: SyncStatus | null; onStart: () => void }) {
+  if (!status) return null;
+  return (
+    <div className="sync">
+      <button onClick={onStart} disabled={status.running}>
+        {status.running ? 'Checking Canvas…' : 'Check Canvas now'}
+      </button>
+      <p role="status">
+        {status.running
+          ? status.course
+            ? `Reading ${status.course}. This takes about two minutes.`
+            : 'Starting.'
+          : status.error
+            ? `Last check failed: ${status.error}`
+            : status.last
+              ? `Checked ${fmtAgo(status.last.finished_at)}`
+              : 'Not checked yet'}
+      </p>
+      {!status.running && status.unread > 0 && !status.autoExtract && (
+        <p>
+          {status.unread} changed {status.unread === 1 ? 'document hasn’t' : 'documents haven’t'} been read for dates. Run <code>npm run extract</code>; it uses API credits.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function CoursePane({ course, color, selected }: { course: Course; color: string; selected: number | null }) {
+  const [rows, setRows] = useState<SourceRow[] | null>(null);
+  const kinds = KIND_ORDER.filter((k) => course.counts[k]);
+  const [kind, setKind] = useState<Kind>(kinds[0] ?? 'assignment');
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    api.sources(course.id).then(setRows);
+  }, [course.id]);
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = (rows ?? []).filter((r) => (q ? r.title.toLowerCase().includes(q) : r.kind === kind));
+    const byTitle = (a: SourceRow, b: SourceRow) => a.title.localeCompare(b.title, undefined, { numeric: true });
+    if (q) return list.sort(byTitle);
+    if (kind === 'assignment') return list.sort((a, b) => (a.date ?? '9').localeCompare(b.date ?? '9') || byTitle(a, b));
+    if (kind === 'announcement' || kind === 'discussion') return list.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+    return list.sort(byTitle);
+  }, [rows, kind, query]);
+
+  return (
+    <>
+      <header className="course-head" style={{ background: color }}>
+        <h1>{course.code}</h1>
+        <p>{courseTitle(course)}</p>
+      </header>
+      <div className="filters">
+        <div className="kinds" role="tablist" aria-label="Kind of item">
+          {kinds.map((k) => (
+            <button key={k} role="tab" aria-selected={!query && k === kind} onClick={() => (setKind(k), setQuery(''))}>
+              {KIND_LABEL[k][1]} <span className="count">{course.counts[k]}</span>
+            </button>
+          ))}
+        </div>
+        <input type="search" placeholder={`Search ${course.code} by title`} aria-label={`Search ${course.code} by title`} value={query} onChange={(e) => setQuery(e.target.value)} />
+      </div>
+      {rows && shown.length === 0 ? (
+        <div className="empty quiet">
+          <p>{query ? `Nothing in ${course.code} has “${query}” in its title.` : 'Nothing here yet.'}</p>
+        </div>
+      ) : (
+        <ul className="rows" style={{ '--pigment': color } as React.CSSProperties}>
+          {shown.map((r) => (
+            <li key={r.id}>
+              <a href={href({ view: 'course', courseId: course.id, sourceId: r.id })} aria-current={selected === r.id ? 'true' : undefined} className={r.deleted_at ? 'removed' : ''}>
+                <span className="row-title">{r.title}</span>
+                <span className="row-meta">
+                  {query && <span>{KIND_LABEL[r.kind][0]}</span>}
+                  <RowMeta row={r} />
+                  {r.deleted_at ? <span className="tag removed">Removed</span> : r.revisions > 1 ? <span className="tag edited">Edited</span> : null}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function RowMeta({ row }: { row: SourceRow }) {
+  if (row.kind === 'assignment') {
+    const s = row.submission;
+    const state = !s ? null : s.missing ? 'Missing' : s.workflow_state === 'graded' ? 'Graded' : s.submitted_at ? (s.late ? 'Submitted late' : 'Submitted') : 'Not submitted';
+    return (
+      <>
+        <span>{row.date ? `Due ${fmtDate(row.date)}` : 'No due date'}</span>
+        {state && <span className={state === 'Missing' ? 'warn' : ''}>{state}</span>}
+      </>
+    );
+  }
+  if (row.kind === 'file') return <span>{[fileTypeLabel(row.content_type), row.size != null ? fmtSize(row.size) : null].filter(Boolean).join(', ')}</span>;
+  if (row.date) return <span>{fmtDate(row.date)}</span>;
+  return null;
+}
+
+const CHANGE_VERB = { added: 'Added', changed: 'Edited', removed: 'Removed' } as const;
+
+function ChangesPane({ changes, courses, pigment, selected, hasSynced }: { changes: Change[]; courses: Course[]; pigment: (id: number) => string; selected: number | null; hasSynced: boolean }) {
+  const code = useCallback((id: number) => courses.find((c) => c.id === id)?.code ?? '', [courses]);
+  const days = useMemo(() => {
+    const groups = new Map<string, Change[]>();
+    for (const c of changes) {
+      const day = fmtDay(c.at);
+      groups.set(day, [...(groups.get(day) ?? []), c]);
+    }
+    return [...groups];
+  }, [changes]);
+
+  return (
+    <>
+      <header className="plain-head">
+        <h1>What changed</h1>
+        <p>Everything your instructors added, edited or removed since Easel first read each course.</p>
+      </header>
+      {changes.length === 0 ? (
+        <div className="empty quiet">
+          <p>{hasSynced ? 'Nothing has changed since Easel first read your courses. Check Canvas again to look for updates.' : 'Easel hasn’t read your courses yet. Use “Check Canvas now” to start.'}</p>
+        </div>
+      ) : (
+        days.map(([day, list]) => (
+          <section key={day}>
+            <h2 className="day">{day}</h2>
+            <ul className="rows">
+              {list.map((c, i) => (
+                <li key={`${c.id}-${c.revision_id}-${i}`} style={{ '--pigment': pigment(c.course_id) } as React.CSSProperties}>
+                  <a href={href({ view: 'changes', sourceId: c.id })} aria-current={selected === c.id ? 'true' : undefined}>
+                    <span className="row-title">{c.title}</span>
+                    <span className="row-meta">
+                      <span>{code(c.course_id)}</span>
+                      <span>{KIND_LABEL[c.kind][0]}</span>
+                      <span className={`tag ${c.type === 'removed' ? 'removed' : c.type === 'added' ? 'added' : 'edited'}`}>{CHANGE_VERB[c.type]}</span>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))
+      )}
+    </>
+  );
+}

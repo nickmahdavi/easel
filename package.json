@@ -1,0 +1,38 @@
+{
+  "name": "easel",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "sync": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts sync",
+    "status": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts status",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "api": "node --env-file=.env --disable-warning=ExperimentalWarning --watch src/server.ts",
+    "web": "vite",
+    "dev": "npm run api & npm run web",
+    "build": "vite build",
+    "start": "node --env-file=.env --disable-warning=ExperimentalWarning src/server.ts",
+    "convert": "node --disable-warning=ExperimentalWarning src/cli.ts convert",
+    "extract": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts extract",
+    "reconcile": "node --disable-warning=ExperimentalWarning src/cli.ts reconcile",
+    "refresh": "npm run -s sync && npm run -s convert && npm run -s reconcile"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "fflate": "^0.8.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "unpdf": "^2.2.3",
+    "zod": "^4.6.7"
+  }
+}

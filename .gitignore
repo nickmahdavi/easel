@@ -1,0 +1,9 @@
+.env
+node_modules/
+data/
+web/dist/
+.DS_Store
+
+# Kept out of the public repository
+*.md
+assigment references/
