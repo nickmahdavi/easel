@@ -1,10 +1,4 @@
-import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import postgres from 'postgres';
-
-/** Where downloaded files are kept. EASEL_DATA_DIR moves it, so tests never touch real data. */
-export const DATA_DIR = process.env.EASEL_DATA_DIR ? resolve(process.env.EASEL_DATA_DIR) : resolve(import.meta.dirname, '..', 'data');
-export const BLOB_DIR = join(DATA_DIR, 'blobs');
 
 export type Sql = postgres.Sql<{}>;
 /** Either the pool or a transaction handle; both run queries the same way. */
@@ -243,7 +237,6 @@ CREATE OR REPLACE VIEW event_view AS
 `;
 
 export function connect(url = process.env.DATABASE_URL ?? 'postgres://easel:easel@localhost:5433/easel'): Sql {
-  mkdirSync(BLOB_DIR, { recursive: true });
   return postgres(url, {
     onnotice: () => {},
     // Timestamps come back as ISO strings and dates as YYYY-MM-DD, which is what the rest of the code compares and sends.

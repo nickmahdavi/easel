@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import type { Sql } from './db.ts';
 import { strFromU8, unzipSync } from 'fflate';
 import { extractText } from 'unpdf';
-import { blobPath } from './sync.ts';
+import { blobPath } from './files.ts';
 
 type Converted = { text: string | null; method: string; pages?: number };
 

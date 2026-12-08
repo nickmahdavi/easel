@@ -249,7 +249,7 @@ export function suite(opts: { today?: string } = {}): Ctx {
   const ctx = {} as Ctx;
 
   async function start(extra: Record<string, string | undefined> = {}) {
-    assert.match(readFileSync(resolve(ROOT, 'src/db.ts'), 'utf8'), /EASEL_DATA_DIR/, 'src/db.ts does not honour EASEL_DATA_DIR; refusing to start a server that would write to data/');
+    assert.match(readFileSync(resolve(ROOT, 'src/files.ts'), 'utf8'), /EASEL_DATA_DIR/, 'src/files.ts does not honour EASEL_DATA_DIR; refusing to start a server that would write to data/');
     child = spawn(process.execPath, ['--env-file=.env', '--disable-warning=ExperimentalWarning', 'src/server.ts'], { cwd: ROOT, env: serverEnv(extra), stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout!.on('data', (d) => (log += d));
     child.stderr!.on('data', (d) => (log += d));

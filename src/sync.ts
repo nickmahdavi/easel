@@ -1,10 +1,9 @@
 // Stage 1: pull everything readable from one user's Canvas courses into the
 // store, writing a new revision only when a source's content actually changed.
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { Canvas, CanvasError } from './canvas.ts';
-import { BLOB_DIR, type Sql } from './db.ts';
+import type { Sql } from './db.ts';
+import { hasBlob, saveBlob } from './files.ts';
 import { sha256 } from './secrets.ts';
 
 export type Kind = 'syllabus' | 'assignment' | 'announcement' | 'discussion' | 'module' | 'calendar_event' | 'page' | 'file';
@@ -32,10 +31,6 @@ const SKIP_DOWNLOAD = /^(video|audio)\//;
 
 /** Canvas rewrites file links with per-request verifier tokens; drop them so hashes are stable. */
 const cleanHtml = (html: string | null | undefined) => (html ?? '').replace(/([?&]|&amp;)verifier=[A-Za-z0-9]+/g, '').trim();
-
-export function blobPath(sha: string) {
-  return join(BLOB_DIR, sha.slice(0, 2), sha);
-}
 
 export async function sync(sql: Sql, userId: number, canvas: Canvas, log: (line: string) => void = console.log) {
   const [{ id: syncId }] = await sql<{ id: number }[]>`INSERT INTO sync_runs (user_id) VALUES (${userId}) RETURNING id`;
@@ -360,7 +355,7 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
       let sha: string | null = null;
       let skipped: string | null = null;
 
-      if (prev?.blob_sha && prev.state?.updated_at === f.updated_at && prev.state?.size === f.size && existsSync(blobPath(prev.blob_sha))) {
+      if (prev?.blob_sha && prev.state?.updated_at === f.updated_at && prev.state?.size === f.size && hasBlob(prev.blob_sha)) {
         sha = prev.blob_sha; // unchanged on Canvas; don't re-download
       } else if (!f.url) {
         skipped = 'locked';
@@ -370,13 +365,7 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
         skipped = 'too large';
       } else {
         try {
-          const bytes = await canvas.download(f.url);
-          sha = sha256(bytes);
-          const path = blobPath(sha);
-          if (!existsSync(path)) {
-            mkdirSync(dirname(path), { recursive: true });
-            writeFileSync(path, bytes);
-          }
+          sha = saveBlob(await canvas.download(f.url));
         } catch (err) {
           skipped = `download failed: ${(err as Error).message}`;
           stats.errors.push(`file ${id} (${f.display_name}): ${skipped}`);

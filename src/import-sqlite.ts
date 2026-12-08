@@ -6,7 +6,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { connect, DATA_DIR, migrate } from './db.ts';
+import { connect, migrate } from './db.ts';
+import { DATA_DIR } from './files.ts';
 import { EXTRACTOR_VERSION, pendingJobs, promptHash } from './extract.ts';
 import { reconcile } from './reconcile.ts';
 import { encrypt } from './secrets.ts';

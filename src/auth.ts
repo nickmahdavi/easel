@@ -6,11 +6,10 @@
 // sign in and nobody else can. Swapping in real SSO means replacing the two
 // Google functions below; sessions and everything else stay as they are.
 
-import { rmSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Sql } from './db.ts';
 import { randomToken, sha256 } from './secrets.ts';
-import { blobPath } from './sync.ts';
+import { removeBlob } from './files.ts';
 
 export type User = { id: number; email: string; name: string | null; is_admin: boolean };
 
@@ -125,7 +124,7 @@ export async function deleteAccount(sql: Sql, userId: number) {
     return orphaned.map((o) => o.sha);
   });
   // Files are removed only after the database has committed to the deletion.
-  for (const sha of orphanedFiles) rmSync(blobPath(sha), { force: true });
+  for (const sha of orphanedFiles) removeBlob(sha);
   return { files: orphanedFiles.length };
 }
 

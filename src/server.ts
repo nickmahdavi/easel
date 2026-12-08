@@ -11,7 +11,7 @@ import { EXTRACTOR_VERSION } from './extract.ts';
 import { buildFeed, feedToken, userForFeedToken } from './ical.ts';
 import { runPipeline } from './pipeline.ts';
 import { decrypt, encrypt } from './secrets.ts';
-import { blobPath } from './sync.ts';
+import { blobPath, hasBlob } from './files.ts';
 import { isDate, isTime, toUtc } from './time.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -294,7 +294,7 @@ async function sendBlob(res: ServerResponse, userId: number, sha: string) {
   // A file is served only to a user whose own sync downloaded it (SRS SE-3).
   const [row] = await sql<{ content: any }[]>`
     SELECT r.content FROM revisions r JOIN sources s ON s.id = r.source_id WHERE r.blob_sha = ${sha} AND s.user_id = ${userId} LIMIT 1`;
-  if (!row || !existsSync(blobPath(sha))) throw new HttpError(404, 'File not stored');
+  if (!row || !hasBlob(sha)) throw new HttpError(404, 'File not stored');
   const c = row.content;
   // Only types a browser can show safely are served inline; everything else downloads.
   const inline = /^(application\/pdf|image\/(png|jpeg|gif|webp)|text\/plain)$/.test(c.content_type ?? '');
