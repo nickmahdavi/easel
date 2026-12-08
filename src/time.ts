@@ -33,3 +33,10 @@ export function toUtc(date: string, time: string, timeZone: string): Date {
   }
   return new Date(guess);
 }
+
+/** A real calendar date written YYYY-MM-DD. Rejects non-strings and dates like February 30, which Date.parse accepts. */
+export const isDate = (v: unknown): v is string =>
+  typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+
+/** A 24-hour time written HH:MM. */
+export const isTime = (v: unknown): v is string => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);

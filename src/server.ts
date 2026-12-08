@@ -12,7 +12,7 @@ import { buildFeed, feedToken, userForFeedToken } from './ical.ts';
 import { runPipeline } from './pipeline.ts';
 import { decrypt, encrypt } from './secrets.ts';
 import { blobPath } from './sync.ts';
-import { toUtc } from './time.ts';
+import { isDate, isTime, toUtc } from './time.ts';
 
 const PORT = Number(process.env.PORT ?? 4317);
 const HOST = process.env.HOST ?? '127.0.0.1';
@@ -230,10 +230,6 @@ async function event(userId: number, id: number) {
   return { ...withInstant(e), source_edited_at: edited?.at ?? null, evidence };
 }
 
-/** A real calendar date written YYYY-MM-DD. Rejects non-strings and dates like February 30. */
-const isDate = (v: unknown): v is string =>
-  typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
-const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** The user's decision about an event. Only these fields can be written. */
 async function updateEvent(userId: number, id: number, body: any) {
@@ -253,7 +249,7 @@ async function updateEvent(userId: number, id: number, body: any) {
   }
   if ('time' in body) {
     // null: use what the sources say. '': all day. 'HH:MM': that time.
-    if (body.time !== null && body.time !== '' && !(typeof body.time === 'string' && TIME.test(body.time))) throw new HttpError(400, 'time must be HH:MM');
+    if (body.time !== null && body.time !== '' && !isTime(body.time)) throw new HttpError(400, 'time must be HH:MM');
     set.user_time = body.time;
   }
   const decided = Object.keys(set).length > 0;

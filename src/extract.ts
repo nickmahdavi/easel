@@ -7,6 +7,7 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
 import type { Sql } from './db.ts';
 import { decrypt, sha256 } from './secrets.ts';
+import { isDate, isTime } from './time.ts';
 
 /** Bump to re-extract everything after changing the prompt, schema or filters. */
 export const EXTRACTOR_VERSION = 1;
@@ -183,11 +184,12 @@ export const promptHash = (job: Job, part: number) => sha256(SYSTEM + '\n---\n' 
 
 export type Usage = { input: number; output: number; requests: number; cached: number };
 
-/** Keep only well-formed dates and times; the schema cannot enforce the pattern. */
+/**
+ * Keep only real dates and times; the schema cannot enforce the pattern. An item with an
+ * impossible date is dropped on its own, so it cannot make the database reject the whole document.
+ */
 function clean(items: ExtractedItem[]): ExtractedItem[] {
-  return items
-    .filter((i) => /^\d{4}-\d{2}-\d{2}$/.test(i.date) && !Number.isNaN(Date.parse(i.date)))
-    .map((i) => ({ ...i, time: i.time && /^\d{2}:\d{2}$/.test(i.time) ? i.time : null, end_time: i.end_time && /^\d{2}:\d{2}$/.test(i.end_time) ? i.end_time : null }));
+  return items.filter((i) => isDate(i.date)).map((i) => ({ ...i, time: isTime(i.time) ? i.time : null, end_time: isTime(i.end_time) ? i.end_time : null }));
 }
 
 /** The answer is not in the cache and this run may not call the model. Not a failure. */
@@ -223,7 +225,7 @@ async function extractChunk(sql: Sql, client: () => Anthropic, job: Job, part: n
   const [hit] = await sql<{ items: ExtractedItem[] }[]>`SELECT items FROM extraction_cache WHERE prompt_hash = ${hash} AND version = ${EXTRACTOR_VERSION}`;
   if (hit) {
     usage.cached++;
-    return hit.items;
+    return clean(hit.items); // checked again on the way out: the cache may hold answers stored before a rule was tightened
   }
   if (cachedOnly) throw new NotCached('not in the cache; left for a paid run');
   const response = await ask(client(), job, part);
