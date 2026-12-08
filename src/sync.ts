@@ -78,6 +78,8 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
   const fileIds = new Set<number>();
   const fileObjs = new Map<number, any>();
   const pageRefs = new Set<string>(); // url slugs
+  const pageLinks: [from: string, slug: string][] = []; // who links to which page; resolved to ids once pages are fetched
+  const pageIdBySlug = new Map<string, string>();
 
   const lookup = async (key: string) =>
     (
@@ -124,7 +126,10 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
         fileIds.add(Number(m[1]));
         await addRef(key, `file:${m[1]}`);
       }
-      for (const m of html.matchAll(new RegExp(`/courses/${cid}/pages/([^"'?#/\\s<]+)`, 'g'))) pageRefs.add(decodeURIComponent(m[1]));
+      for (const m of html.matchAll(new RegExp(`/courses/${cid}/pages/([^"'?#/\\s<]+)`, 'g'))) {
+        pageRefs.add(decodeURIComponent(m[1]));
+        pageLinks.push([key, decodeURIComponent(m[1])]);
+      }
     }
     bump(item.kind, outcome);
   }
@@ -238,6 +243,7 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
           await addRef(key, `file:${i.content_id}`);
         } else if (i.type === 'Page' && i.page_url) {
           pageRefs.add(i.page_url);
+          pageLinks.push([key, i.page_url]);
         } else if (i.type === 'Assignment' && i.content_id) {
           await addRef(key, `assignment:${i.content_id}`);
         }
@@ -276,6 +282,7 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
         const body = cleanHtml(p.body);
         seenIds.add(String(p.page_id));
         done.add(p.url);
+        pageIdBySlug.set(ref, String(p.page_id)).set(p.url, String(p.page_id));
         await save({
           kind: 'page',
           canvasId: p.page_id,
@@ -301,6 +308,11 @@ async function syncCourse(sql: Sql, userId: number, canvas: Canvas, syncId: numb
         done.add(ref);
         await fetchPage(ref);
       }
+    }
+    // Links to pages are known by slug; now that the pages are fetched they can be stored by id.
+    for (const [from, slug] of pageLinks) {
+      const id = pageIdBySlug.get(slug);
+      if (id && from !== `page:${id}`) await addRef(from, `page:${id}`);
     }
     // Pages we knew about that nothing links to any more: check them directly.
     for (const row of await known('page')) {
