@@ -2,7 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from 'postgres';
 
-export const DATA_DIR = resolve(import.meta.dirname, '..', 'data');
+/** Where downloaded files are kept. EASEL_DATA_DIR moves it, so tests never touch real data. */
+export const DATA_DIR = process.env.EASEL_DATA_DIR ? resolve(process.env.EASEL_DATA_DIR) : resolve(import.meta.dirname, '..', 'data');
 export const BLOB_DIR = join(DATA_DIR, 'blobs');
 
 export type Sql = postgres.Sql<{}>;
@@ -207,10 +208,13 @@ ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS input_tokens integer;
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS output_tokens integer;
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS user_id integer;      -- whose sync paid for it (not a foreign key: kept when the account goes, if others still use the row)
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS own_key boolean;      -- paid with the user's own API key rather than the host's
+ALTER TABLE events ADD COLUMN IF NOT EXISTS canvas_dated boolean NOT NULL DEFAULT false; -- the shown date is the one set in Canvas
 
 -- An event as shown to the user: their edits applied over what the sources say.
--- Events Easel is unsure about (low confidence, or sources that disagree) stay off the
--- calendar until confirmed; rejected and vanished ones are left out.
+-- Events Easel is unsure about stay off the calendar until confirmed: low confidence, or
+-- sources that disagree. The exception is a date set in Canvas: it stays on even when another
+-- source disagrees (with a note), because a deadline vanishing from the calendar is worse.
+-- Rejected and vanished events are left out.
 CREATE OR REPLACE VIEW event_view AS
   SELECT e.id, e.user_id, e.course_id, c.code AS course_code, c.name AS course_name, c.time_zone,
          coalesce(e.user_title, e.title) AS title, e.type,
@@ -222,8 +226,10 @@ CREATE OR REPLACE VIEW event_view AS
          e.title AS source_title, e.date AS source_date, e.time AS source_time,
          e.created_at, e.updated_at, e.changed_at, e.viewed_at,
          (e.user_status IS NULL AND NOT e.gone AND (e.confidence = 'low' OR e.conflict)) AS needs_review,
-         (coalesce(e.user_status, '') <> 'rejected' AND (NOT e.gone OR e.user_status = 'confirmed')
-           AND ((e.confidence <> 'low' AND NOT e.conflict) OR e.user_status = 'confirmed')) AS on_calendar
+         -- user_status is NULL until the user decides, so it is compared with IS NOT DISTINCT FROM to get true/false, never NULL
+         (e.user_status IS DISTINCT FROM 'rejected' AND (NOT e.gone OR e.user_status IS NOT DISTINCT FROM 'confirmed')
+           AND ((e.confidence <> 'low' AND (NOT e.conflict OR e.canvas_dated)) OR e.user_status IS NOT DISTINCT FROM 'confirmed')) AS on_calendar,
+         e.canvas_dated
   FROM events e JOIN courses c ON c.id = e.course_id;
 `;
 

@@ -58,6 +58,7 @@ export type CourseEvent = {
   confidence: 'canvas' | 'high' | 'medium' | 'low';
   priority: 'high' | 'medium' | 'low';
   conflict: boolean;
+  canvas_dated: boolean; // the shown date is the one set in Canvas
   gone: boolean;
   user_status: 'confirmed' | 'rejected' | null;
   edited: boolean;

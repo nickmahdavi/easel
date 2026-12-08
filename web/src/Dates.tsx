@@ -192,7 +192,7 @@ export function ReviewPane({ events, pigment, selected, onDecide }: PaneProps & 
     <>
       <header className="plain-head">
         <h1>To review</h1>
-        <p>Dates Easel isn't sure about. They stay off your calendar until you confirm them.</p>
+        <p>Dates Easel isn't sure about. They stay off your calendar until you confirm them, except a date set in Canvas, which stays on with a note that your sources disagree.</p>
       </header>
       {queue.length === 0 ? (
         <div className="empty quiet">

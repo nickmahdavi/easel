@@ -65,7 +65,7 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
       </header>
 
       {event.gone ? <p className="notice">No source mentions this date any more. It may have been cancelled.</p> : null}
-      {event.conflict ? <p className="notice warn">Your sources give different dates for this. Easel is showing the most recent one; check the sources below.</p> : null}
+      {event.conflict ? <p className="notice warn">Your sources give different dates for this. Easel is showing {event.canvas_dated ? 'the date set in Canvas' : 'the most recent one'}; check the sources below.</p> : null}
       {dateMoved(event) ? (
         <p className="notice warn">This date changed since you last looked.</p>
       ) : isUpdated(event) ? (

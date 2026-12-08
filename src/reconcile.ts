@@ -182,6 +182,8 @@ function resolve(evidence: Candidate[]) {
     confidence,
     priority: evidence.some((e) => e.priority === 'high') ? 'high' : evidence.some((e) => e.priority === 'medium') ? 'medium' : 'low',
     conflict,
+    /** The shown date is the one set in Canvas, not one a document overrode it with. */
+    canvasDated: win.fromCanvas,
   };
 }
 
@@ -278,7 +280,7 @@ export async function reconcile(sql: Sql, userId: number) {
       if (whenChanged) moved++;
       await tx`
         UPDATE events SET title = ${r.title}, type = ${r.type}, date = ${r.date}, time = ${r.time}, end_time = ${r.endTime},
-               confidence = ${r.confidence}, priority = ${r.priority}, conflict = ${r.conflict}, gone = false,
+               confidence = ${r.confidence}, priority = ${r.priority}, conflict = ${r.conflict}, canvas_dated = ${r.canvasDated}, gone = false,
                updated_at = CASE WHEN ${anyChange} THEN now() ELSE updated_at END,
                changed_at = CASE WHEN ${whenChanged} THEN now() ELSE changed_at END
         WHERE id = ${e.id}`;
