@@ -21,10 +21,15 @@ export type ControlOp =
   | { op: 'reset' }
   | { op: 'update'; kind: Kind; id: number; fields: Record<string, any> }
   | { op: 'add'; kind: 'assignment' | 'announcement'; fields: Record<string, any> }
+  /** A new file. `fields.pages` (one string per page) makes a PDF; otherwise `fields.base64` supplies the bytes. Reachable once something links to it. */
+  | { op: 'add'; kind: 'file'; fields: { display_name: string; 'content-type'?: string; pages?: string[]; base64?: string } }
+  /** A new item in a module, e.g. `{ title, type: 'File', content_id }` or `{ title, type: 'Page', page_url }`. */
+  | { op: 'add'; kind: 'module_item'; module_id: number; fields: Record<string, any> }
   | { op: 'delete'; kind: Exclude<Kind, 'syllabus'>; id: number }
   | { op: 'revoke'; token: string }
   | { op: 'restore'; token: string }
-  | { op: 'fail'; status: number; times: number }
+  /** The next `times` API requests fail with `status`. With `match`, only requests whose path contains it (e.g. '/assignments'). */
+  | { op: 'fail'; status: number; times: number; match?: string }
   | { op: 'requests' };
 
 // ---- Minimal PDF writer: one Helvetica text page per string, lines split on \n.
@@ -141,9 +146,9 @@ export async function startMockCanvas(opts: { port?: number; today?: string } = 
   let state = fixture();
   let nextId = 9001;
   const revoked = new Set<string>();
-  let failing = { status: 500, times: 0 };
+  let failing: { status: number; times: number; match?: string } = { status: 500, times: 0 };
   let log: { method: string; path: string; token: string | null }[] = [];
-  const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const now = () => new Date().toISOString();
 
   const collection = (kind: Kind): any[] =>
     kind === 'assignment' ? state.assignments : kind === 'announcement' ? state.topics : kind === 'page' ? state.pages : kind === 'module' ? state.modules : state.files;
@@ -171,6 +176,17 @@ export async function startMockCanvas(opts: { port?: number; today?: string } = 
       }
       case 'add': {
         const id = nextId++;
+        if (op.kind === 'file') {
+          const bytes = op.fields.pages ? pdf(op.fields.pages) : Buffer.from(op.fields.base64 ?? '', 'base64');
+          state.files.push({ id, display_name: op.fields.display_name, 'content-type': op.fields['content-type'] ?? (op.fields.pages ? 'application/pdf' : 'application/octet-stream'), folder_id: 1, updated_at: now(), bytes });
+          return { id };
+        }
+        if (op.kind === 'module_item') {
+          const module = state.modules.find((m) => m.id === op.module_id);
+          if (!module) return { error: `no module ${op.module_id}` };
+          module.items.push({ id, indent: 0, ...op.fields });
+          return { id };
+        }
         if (op.kind === 'assignment') state.assignments.push({ ...assignment(id, 'New assignment', null, '', {}), updated_at: now(), ...op.fields });
         else state.topics.push({ ...announcement(id, 'New announcement', '', now()), ...op.fields });
         return { id };
@@ -189,7 +205,7 @@ export async function startMockCanvas(opts: { port?: number; today?: string } = 
         revoked.delete(op.token);
         return { ok: true };
       case 'fail':
-        failing = { status: op.status, times: op.times };
+        failing = { status: op.status, times: op.times, match: op.match };
         return { ok: true };
       case 'requests':
         return log;
@@ -231,7 +247,7 @@ export async function startMockCanvas(opts: { port?: number; today?: string } = 
 
     const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
     log.push({ method: req.method ?? 'GET', path: p + u.search, token });
-    if (failing.times > 0) {
+    if (failing.times > 0 && (!failing.match || p.includes(failing.match))) {
       failing.times--;
       return send(res, failing.status, { message: failing.status === 429 ? 'Rate Limit Exceeded' : 'mock failure' });
     }
