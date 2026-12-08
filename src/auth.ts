@@ -53,19 +53,23 @@ export async function startSession(sql: Sql, res: ServerResponse, userId: number
   res.appendHeader('Set-Cookie', cookie(COOKIE, token, 30 * 86_400));
 }
 
-/** The signed-in user for this request, or null. Also enforces the idle limit. */
+/**
+ * The signed-in user for this request, or null. Also enforces the idle limit, which is about
+ * the account, not one browser: when no session of the account has been used for 3 days,
+ * all of them end. A session left idle on one device does not sign out a device still in use.
+ */
 export async function currentUser(sql: Sql, req: IncomingMessage): Promise<User | null> {
   const token = readCookie(req, COOKIE);
   if (!token) return null;
   const hash = sha256(token);
   const [row] = await sql<(User & { idle: boolean; stale: boolean })[]>`
     SELECT u.id, u.email, u.name, u.is_admin,
-           s.last_seen_at < now() - make_interval(days => ${IDLE_DAYS}) AS idle,
+           (SELECT max(o.last_seen_at) FROM sessions o WHERE o.user_id = u.id) < now() - make_interval(days => ${IDLE_DAYS}) AS idle,
            s.last_seen_at < now() - interval '1 minute' AS stale
     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ${hash}`;
   if (!row) return null;
   if (row.idle) {
-    // Inactivity ends every session for the account, as the SRS specifies.
+    // The account has been inactive: every session ends, as the SRS specifies.
     await sql`DELETE FROM sessions WHERE user_id = ${row.id}`;
     return null;
   }
