@@ -79,6 +79,20 @@ function looseMatch(a: Norm, b: Norm): number {
 
 // ---- Candidates
 
+/**
+ * When a document said what it says. Canvas gives a time for posts and files but none for the
+ * syllabus. For a version Easel saw being edited, the time it noticed is right to within one
+ * check. For the version that was already there when Easel first looked, its age is unknown:
+ * treating it as "just now" would make an old syllabus outrank every Canvas due date, so it
+ * is dated to the start of the course instead.
+ */
+function statedAt(x: { content: any; canvas_updated_at: string | null; fetched_at: string; first_revision: boolean; course_began: string | null }): string {
+  if (x.content.posted_at) return new Date(x.content.posted_at).toISOString();
+  if (x.canvas_updated_at) return x.canvas_updated_at;
+  if (x.first_revision && x.course_began && !Number.isNaN(Date.parse(x.course_began))) return new Date(x.course_began).toISOString();
+  return x.fetched_at;
+}
+
 async function candidates(sql: Sql, userId: number): Promise<Candidate[]> {
   const out: Candidate[] = [];
 
@@ -118,7 +132,9 @@ async function candidates(sql: Sql, userId: number): Promise<Candidate[]> {
   // is the current revision. While an edited document waits to be read (or a read has failed),
   // what its previous version said stands, so its dates do not vanish from the calendar.
   const extracted = await sql<any[]>`
-    SELECT x.*, s.course_id, c.code, r.content, r.canvas_updated_at, r.fetched_at
+    SELECT x.*, s.course_id, c.code, r.content, r.canvas_updated_at, r.fetched_at,
+           NOT EXISTS (SELECT 1 FROM revisions o WHERE o.source_id = s.id AND o.id < r.id) AS first_revision,
+           coalesce(c.raw->>'created_at', c.raw->'term'->>'start_at') AS course_began
     FROM extractions x
     JOIN sources s ON s.id = x.source_id AND s.deleted_at IS NULL
      AND x.revision_id = (SELECT max(er.revision_id) FROM extraction_runs er JOIN revisions r2 ON r2.id = er.revision_id
@@ -145,7 +161,7 @@ async function candidates(sql: Sql, userId: number): Promise<Candidate[]> {
       quote: x.quote,
       note: x.note,
       changesEarlierDate: x.changes_earlier_date,
-      sourceDate: x.content.posted_at ? new Date(x.content.posted_at).toISOString() : (x.canvas_updated_at ?? x.fetched_at),
+      sourceDate: statedAt(x),
     });
   }
   // The same sentence can be extracted twice from one document; keep one statement per key.

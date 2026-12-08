@@ -113,6 +113,8 @@ function fileChunks(text: string): string[] | 'too_many' {
 export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job[]; skips: Skip[] }> {
   const rows = await sql<any[]>`
     SELECT r.id AS revision_id, s.id AS source_id, s.kind, s.title, r.content, r.canvas_updated_at,
+           -- For a source Canvas gives no time for (the syllabus), an edit Easel saw happen is dated by when it noticed.
+           CASE WHEN EXISTS (SELECT 1 FROM revisions o WHERE o.source_id = s.id AND o.id < r.id) THEN r.fetched_at END AS noticed_at,
            c.code, c.name, c.term, c.time_zone, t.text AS file_text
     FROM sources s
     JOIN courses c ON c.id = s.course_id AND c.enabled
@@ -152,7 +154,7 @@ export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job
       course: `${row.code}: ${row.name}`,
       term: row.term ?? 'unknown',
       timeZone: row.time_zone,
-      posted: c.posted_at ?? row.canvas_updated_at ?? null,
+      posted: c.posted_at ?? row.canvas_updated_at ?? row.noticed_at ?? null,
       chunks,
     });
   }
