@@ -19,7 +19,8 @@
     "reconcile": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts reconcile",
     "status": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts status",
     "refresh": "npm run -s sync && npm run -s convert && npm run -s reconcile",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p web"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "test": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
