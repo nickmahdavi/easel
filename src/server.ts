@@ -7,7 +7,7 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { AuthError, config, currentUser, deleteAccount, devLogin, endSession, googleCallback, googleRedirect, startSession, type User } from './auth.ts';
 import { Canvas, CanvasError } from './canvas.ts';
 import { connect, migrate } from './db.ts';
-import { EXTRACTOR_VERSION, pendingJobs } from './extract.ts';
+import { EXTRACTOR_VERSION } from './extract.ts';
 import { buildFeed, feedToken, userForFeedToken } from './ical.ts';
 import { runPipeline } from './pipeline.ts';
 import { decrypt, encrypt } from './secrets.ts';
@@ -84,6 +84,22 @@ async function startSync(userId: number): Promise<void> {
     .finally(() => syncing.delete(userId));
 }
 
+/**
+ * Sources whose current version the model has not read. A plain count: every check records
+ * the documents that need no reading, so what is left without a record is waiting for a paid
+ * read or has failed. (Deciding it from the text itself, as extraction does, is too slow for
+ * a status the browser polls.)
+ */
+async function unreadCount(userId: number): Promise<number> {
+  const [row] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM sources s
+    JOIN courses c ON c.id = s.course_id AND c.enabled
+    WHERE s.user_id = ${userId} AND s.deleted_at IS NULL
+      AND s.kind IN ('syllabus', 'assignment', 'announcement', 'discussion', 'page', 'file')
+      AND NOT EXISTS (SELECT 1 FROM extraction_runs x WHERE x.revision_id = s.current_revision_id AND x.version = ${EXTRACTOR_VERSION} AND x.status <> 'pending')`;
+  return row.n;
+}
+
 async function syncStatus(userId: number) {
   const state = syncing.get(userId);
   const [last] = await sql`SELECT id, started_at, finished_at FROM sync_runs WHERE user_id = ${userId} AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`;
@@ -91,8 +107,7 @@ async function syncStatus(userId: number) {
     running: Boolean(state),
     course: state?.step ?? null,
     error: syncErrors.get(userId) ?? null,
-    // Sources that changed since the model last read them.
-    unread: state ? 0 : (await pendingJobs(sql, userId)).jobs.length,
+    unread: state ? 0 : await unreadCount(userId),
     autoExtract: process.env.EASEL_AUTO_EXTRACT === '1',
     last: last ?? null,
   };
