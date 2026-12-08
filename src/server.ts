@@ -18,7 +18,9 @@ const PORT = Number(process.env.PORT ?? 4317);
 const HOST = process.env.HOST ?? '127.0.0.1';
 const DIST = resolve(import.meta.dirname, '..', 'web', 'dist');
 const CANVAS_BASE_URL = process.env.CANVAS_BASE_URL ?? 'https://canvas.case.edu';
-const SYNC_EVERY_MS = Number(process.env.EASEL_SYNC_MINUTES ?? 60) * 60_000;
+const SYNC_EVERY_MS = Number(process.env.EASEL_SYNC_MINUTES ?? 45) * 60_000;
+/** How many users' scheduled checks may run at once. */
+const SYNC_PARALLEL = 3;
 
 const sql = connect();
 await migrate(sql);
@@ -113,15 +115,26 @@ async function syncStatus(userId: number) {
   };
 }
 
-// SRS 3.2: changes appear within 60 minutes. Users are synced one after another.
+// SRS 3.2 (Ingest.Download.Query): a change in Canvas shows in Easel within 60 minutes.
+// Each user is checked again once SYNC_EVERY_MS has passed since their last check started,
+// longest-waiting first, a few at a time. With the default of 45 minutes that leaves 15 for
+// waiting in the queue and for the check itself.
 if (SYNC_EVERY_MS > 0) {
   setInterval(async () => {
-    const users = await sql<{ id: number }[]>`SELECT id FROM users WHERE canvas_token_enc IS NOT NULL AND canvas_error IS NULL`;
-    for (const u of users) {
-      await startSync(u.id);
-      while (syncing.has(u.id)) await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const free = SYNC_PARALLEL - syncing.size;
+      if (free <= 0) return;
+      const due = await sql<{ id: number }[]>`
+        SELECT u.id FROM users u
+        LEFT JOIN LATERAL (SELECT max(started_at) AS at FROM sync_runs y WHERE y.user_id = u.id) last ON true
+        WHERE u.canvas_token_enc IS NOT NULL AND u.canvas_error IS NULL
+          AND (last.at IS NULL OR last.at < now() - make_interval(secs => ${SYNC_EVERY_MS / 1000}))
+        ORDER BY last.at NULLS FIRST LIMIT ${free}`;
+      for (const u of due) startSync(u.id).catch((err) => console.error(`scheduled sync for user ${u.id} could not start:`, err));
+    } catch (err) {
+      console.error('scheduled sync could not start:', err);
     }
-  }, SYNC_EVERY_MS).unref();
+  }, Math.min(60_000, SYNC_EVERY_MS)).unref();
 }
 
 // ---- Account

@@ -59,7 +59,7 @@ export function Settings({ me, courses, onMe, onCourses }: { me: Me; courses: Co
         <h2>Canvas</h2>
         {me.canvas_connected ? (
           <>
-            <p>{me.canvas_error ?? `Connected to ${me.canvas_host}. Easel checks it every hour.`}</p>
+            <p>{me.canvas_error ?? `Connected to ${me.canvas_host}. Easel checks it at least once an hour.`}</p>
             <div className="actions">
               <button onClick={() => confirm('Disconnect Canvas? Easel keeps what it has already read but stops checking for changes.') && run(api.removeCanvas().then(onMe))}>Disconnect Canvas</button>
             </div>
