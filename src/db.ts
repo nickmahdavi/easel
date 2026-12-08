@@ -201,6 +201,15 @@ CREATE TABLE IF NOT EXISTS event_evidence (
   PRIMARY KEY (event_id, key)
 );
 
+-- Every statement key that has ever been attached to an event. Unlike event_evidence it is
+-- never emptied, so an event keeps its identity (and the user's decisions) when its evidence
+-- disappears for a while or comes back with a different date.
+CREATE TABLE IF NOT EXISTS event_keys (
+  key      text PRIMARY KEY,               -- contains the source id, so it is unique across users
+  event_id integer NOT NULL REFERENCES events(id) ON DELETE CASCADE
+);
+INSERT INTO event_keys (key, event_id) SELECT key, event_id FROM event_evidence ON CONFLICT DO NOTHING;
+
 -- Added after the first multi-user schema; ALTERs keep existing databases in step.
 ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS error text;            -- why the last attempt failed (status = pending)
 ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS prompt_hashes text[];  -- the cache rows this revision's answer came from

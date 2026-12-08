@@ -114,11 +114,15 @@ async function candidates(sql: Sql, userId: number): Promise<Candidate[]> {
     });
   }
 
-  // Only extractions from each source's current revision count.
+  // Extractions count from the newest revision of each source that has been read. Usually that
+  // is the current revision. While an edited document waits to be read (or a read has failed),
+  // what its previous version said stands, so its dates do not vanish from the calendar.
   const extracted = await sql<any[]>`
     SELECT x.*, s.course_id, c.code, r.content, r.canvas_updated_at, r.fetched_at
     FROM extractions x
-    JOIN sources s ON s.id = x.source_id AND s.deleted_at IS NULL AND s.current_revision_id = x.revision_id
+    JOIN sources s ON s.id = x.source_id AND s.deleted_at IS NULL
+     AND x.revision_id = (SELECT max(er.revision_id) FROM extraction_runs er JOIN revisions r2 ON r2.id = er.revision_id
+                          WHERE r2.source_id = s.id AND er.status <> 'pending')
     JOIN courses c ON c.id = s.course_id AND c.enabled
     JOIN revisions r ON r.id = x.revision_id
     WHERE s.user_id = ${userId}
@@ -207,13 +211,15 @@ export async function reconcile(sql: Sql, userId: number) {
       before.set(e.id, e);
     }
     const previous = new Map(
-      (await tx<{ key: string; event_id: number }[]>`SELECT v.key, v.event_id FROM event_evidence v JOIN events e ON e.id = v.event_id WHERE e.user_id = ${userId}`).map((r) => [r.key, r.event_id]),
+      (await tx<{ key: string; event_id: number }[]>`SELECT k.key, k.event_id FROM event_keys k JOIN events e ON e.id = k.event_id WHERE e.user_id = ${userId}`).map((r) => [r.key, r.event_id]),
     );
     await tx`DELETE FROM event_evidence WHERE event_id IN (SELECT id FROM events WHERE user_id = ${userId})`;
 
     let created = 0;
     const createdNow = new Set<number>();
+    const attached = new Map<string, number>(); // statement key -> event, remembered in event_keys
     const attach = (event: Event, c: Candidate) => {
+      attached.set(c.key, event.id);
       event.evidence.push(c);
       const r = resolve(event.evidence);
       event.norm = normalize(r.title, codes.get(event.courseId) ?? '');
@@ -221,12 +227,36 @@ export async function reconcile(sql: Sql, userId: number) {
     };
 
     // 1. Statements seen before go back to the event they belonged to.
-    const fresh: Candidate[] = [];
+    let fresh: Candidate[] = [];
     for (const c of all) {
       const event = events.get(previous.get(c.key) ?? -1);
       if (event) attach(event, c);
       else fresh.push(c);
     }
+
+    // 1b. A statement whose date was edited. A document statement's key ends in its date, so
+    // an edit ("due the 10th" becomes "due the 12th") looks like one statement vanishing and a
+    // new one appearing. When one source has exactly one vanished and one new statement under
+    // the same title, it is the same statement: it stays on its event, which keeps its UID and
+    // the user's decisions and is marked as moved.
+    const withoutDate = (key: string) => key.slice(0, key.lastIndexOf(':') + 1);
+    const present = new Set(all.map((c) => c.key));
+    const vanished = new Map<string, Set<number>>();
+    for (const [key, eventId] of previous) {
+      if (!key.startsWith('x:') || present.has(key)) continue;
+      vanished.set(withoutDate(key), (vanished.get(withoutDate(key)) ?? new Set()).add(eventId));
+    }
+    const freshCount = new Map<string, number>();
+    for (const c of fresh) if (!c.fromCanvas) freshCount.set(withoutDate(c.key), (freshCount.get(withoutDate(c.key)) ?? 0) + 1);
+    fresh = fresh.filter((c) => {
+      const prefix = withoutDate(c.key);
+      const old = vanished.get(prefix);
+      if (c.fromCanvas || old?.size !== 1 || freshCount.get(prefix) !== 1) return true;
+      const event = events.get([...old][0]);
+      if (!event) return true;
+      attach(event, c);
+      return false;
+    });
 
     // 2. New statements: join an event that says the same thing, or start one.
     for (const c of fresh) {
@@ -259,6 +289,7 @@ export async function reconcile(sql: Sql, userId: number) {
           INSERT INTO events (user_id, course_id, title, type, date, time, end_time, confidence, priority)
           VALUES (${userId}, ${c.courseId}, ${c.title}, ${c.type}, ${c.date}, ${c.time}, ${c.endTime}, ${c.confidence}, ${c.priority}) RETURNING id`;
         events.set(id, { id, courseId: c.courseId, evidence: [c], norm, date: c.date });
+        attached.set(c.key, id);
         createdNow.add(id);
         created++;
       }
@@ -289,6 +320,9 @@ export async function reconcile(sql: Sql, userId: number) {
           INSERT INTO event_evidence (event_id, key, source_id, extraction_id, from_canvas, title, date, time, end_time, confidence, quote, note, changes_earlier_date, source_date)
           VALUES (${e.id}, ${c.key}, ${c.sourceId}, ${c.extractionId}, ${c.fromCanvas}, ${c.title}, ${c.date}, ${c.time}, ${c.endTime}, ${c.confidence}, ${c.quote}, ${c.note}, ${c.changesEarlierDate}, ${c.sourceDate})`;
       }
+    }
+    for (const [key, eventId] of attached) {
+      await tx`INSERT INTO event_keys (key, event_id) VALUES (${key}, ${eventId}) ON CONFLICT (key) DO UPDATE SET event_id = excluded.event_id`;
     }
     return { candidates: all.length, events: [...events.values()].filter((e) => e.evidence.length).length, created, moved, gone };
   });
