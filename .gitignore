@@ -7,3 +7,4 @@ web/dist/
 # Kept out of the public repository
 *.md
 assigment references/
+data-test/
