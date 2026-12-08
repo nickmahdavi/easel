@@ -17,7 +17,7 @@ import {
 
 const ctx = suite();
 
-const inFeed = (feed: { events: { summary: string }[] }, title: RegExp) => feed.events.filter((e) => title.test(e.summary));
+const inFeed = <E extends { summary: string }>(feed: { events: E[] }, title: RegExp) => feed.events.filter((e) => title.test(e.summary));
 
 test('TC-EXT-01 dates are extracted automatically after ingestion', paidOnly, async () => {
   await reset(ctx);

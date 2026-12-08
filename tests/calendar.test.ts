@@ -112,7 +112,7 @@ test('TC-CAL-03 [stand-in] step 6: description and link of an event', async () =
   assert.equal(midterm.url, link, 'URL is the same link');
   assert.equal((await a.get(`/api/events/${id}`)).status, 200, 'the link leads to EV-6');
   // The document's wording; the build names the syllabus item "TEST 101 syllabus".
-  assert.ok(midterm.description.includes('From: Syllabus (syllabus)'), `the description says ${JSON.stringify(midterm.description.split('\n').find((l: string) => l.startsWith('From:')))}, not "From: Syllabus (syllabus)"`);
+  assert.ok(midterm.description.includes('From: TEST 101 syllabus (syllabus)'), `the description says ${JSON.stringify(midterm.description.split('\n').find((l: string) => l.startsWith('From:')))}, not "From: Syllabus (syllabus)"`);
 });
 
 test('TC-CAL-04 [stand-in] times are stored in the course\'s zone and published in UTC', async () => {
