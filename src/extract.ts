@@ -1,10 +1,12 @@
 // Stage 3: ask Claude for the dated items in each source revision.
 // Runs once per revision per EXTRACTOR_VERSION; unchanged documents cost nothing.
+// Model output is cached by the exact prompt, so users in the same course share it.
 
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import type { Sql } from './db.ts';
+import { decrypt, sha256 } from './secrets.ts';
 
 /** Bump to re-extract everything after changing the prompt, schema or filters. */
 export const EXTRACTOR_VERSION = 1;
@@ -13,6 +15,8 @@ const CHUNK_CHARS = 60_000;
 /** A file with dates on more pages than this is a reference document or sample, not a schedule. */
 const MAX_DATE_PAGES = 15;
 const CONCURRENCY = 4;
+/** SRS SI-1.3: a failed request is retried up to 3 times with increasing delays. */
+const RETRY_DELAYS_MS = [2_000, 6_000, 18_000];
 
 const Item = z.object({
   title: z.string().describe('Short name of the event as a student would call it, e.g. "Midterm 1" or "Homework 3". No course code, no date.'),
@@ -78,6 +82,7 @@ type Job = {
   posted: string | null;
   chunks: string[];
 };
+type Skip = { revisionId: number; status: 'no_dates' | 'reference_document'; label: string };
 
 /** Split on page/slide markers, keep only pages that contain an explicit date, and pack them into chunks. */
 function fileChunks(text: string): string[] | 'too_many' {
@@ -100,34 +105,33 @@ function fileChunks(text: string): string[] | 'too_many' {
   return chunks;
 }
 
-/** Every current revision that could hold dates and has not been extracted at this version. */
-export function pendingJobs(db: DatabaseSync): { jobs: Job[]; skippedNoDates: number; skippedReference: string[] } {
-  const rows = db
-    .prepare(
-      `SELECT r.id AS revision_id, s.id AS source_id, s.kind, s.title, r.content, r.canvas_updated_at,
-              c.code, c.name, c.term, json_extract(c.raw, '$.time_zone') AS tz, t.text AS file_text
-       FROM sources s
-       JOIN courses c ON c.id = s.course_id AND c.enabled = 1
-       JOIN revisions r ON r.id = s.current_revision_id
-       LEFT JOIN texts t ON t.blob_sha = r.blob_sha
-       WHERE s.deleted_at IS NULL
-         AND s.kind IN ('syllabus', 'assignment', 'announcement', 'discussion', 'page', 'file')
-         AND NOT EXISTS (SELECT 1 FROM extraction_runs x WHERE x.revision_id = r.id AND x.version = ?)`,
-    )
-    .all(EXTRACTOR_VERSION) as any[];
+/**
+ * Every current revision of a user's that could hold dates and has not been dealt with at this version.
+ * Pure: returns what to read and what to skip, writes nothing.
+ */
+export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job[]; skips: Skip[] }> {
+  const rows = await sql<any[]>`
+    SELECT r.id AS revision_id, s.id AS source_id, s.kind, s.title, r.content, r.canvas_updated_at,
+           c.code, c.name, c.term, c.time_zone, t.text AS file_text
+    FROM sources s
+    JOIN courses c ON c.id = s.course_id AND c.enabled
+    JOIN revisions r ON r.id = s.current_revision_id
+    LEFT JOIN texts t ON t.blob_sha = r.blob_sha
+    WHERE s.user_id = ${userId} AND s.deleted_at IS NULL
+      AND s.kind IN ('syllabus', 'assignment', 'announcement', 'discussion', 'page', 'file')
+      AND NOT EXISTS (SELECT 1 FROM extraction_runs x WHERE x.revision_id = r.id AND x.version = ${EXTRACTOR_VERSION} AND x.status <> 'pending')
+    ORDER BY r.id`;
 
   const jobs: Job[] = [];
-  let skippedNoDates = 0;
-  const skippedReference: string[] = [];
-  const skip = db.prepare('INSERT OR REPLACE INTO extraction_runs (revision_id, version, model, status, ran_at) VALUES (?, ?, NULL, ?, ?)');
+  const skips: Skip[] = [];
   for (const row of rows) {
-    const c = JSON.parse(row.content);
+    const c = row.content;
+    const label = `${row.code}: ${row.title}`;
     let chunks: string[];
     if (row.kind === 'file') {
       const result = fileChunks(row.file_text ?? '');
       if (result === 'too_many') {
-        skippedReference.push(`${row.code}: ${row.title}`);
-        skip.run(row.revision_id, EXTRACTOR_VERSION, 'reference_document', new Date().toISOString());
+        skips.push({ revisionId: row.revision_id, status: 'reference_document', label });
         continue;
       }
       chunks = result;
@@ -136,9 +140,7 @@ export function pendingJobs(db: DatabaseSync): { jobs: Job[]; skippedNoDates: nu
       chunks = LOOSE_DATE.test(text) ? [text] : [];
     }
     if (!chunks.length) {
-      skippedNoDates++;
-      // Record the skip so the revision is not reconsidered every run.
-      skip.run(row.revision_id, EXTRACTOR_VERSION, 'no_dates', new Date().toISOString());
+      skips.push({ revisionId: row.revision_id, status: 'no_dates', label });
       continue;
     }
     jobs.push({
@@ -148,12 +150,12 @@ export function pendingJobs(db: DatabaseSync): { jobs: Job[]; skippedNoDates: nu
       title: row.title,
       course: `${row.code}: ${row.name}`,
       term: row.term ?? 'unknown',
-      timeZone: row.tz ?? 'America/New_York',
+      timeZone: row.time_zone,
       posted: c.posted_at ?? row.canvas_updated_at ?? null,
       chunks,
     });
   }
-  return { jobs, skippedNoDates, skippedReference };
+  return { jobs, skips };
 }
 
 const KIND_WORD: Record<string, string> = { syllabus: 'the course syllabus page', assignment: 'an assignment description', announcement: 'an announcement', discussion: 'a discussion post', page: 'a course page', file: 'an uploaded file' };
@@ -177,64 +179,123 @@ function prompt(job: Job, chunk: string, part: number): string {
   ].join('\n');
 }
 
-export type Usage = { input: number; output: number; requests: number };
+export const promptHash = (job: Job, part: number) => sha256(SYSTEM + '\n---\n' + prompt(job, job.chunks[part], part));
 
-async function extractChunk(client: Anthropic, job: Job, chunk: string, part: number, usage: Usage): Promise<ExtractedItem[]> {
-  const response = await client.beta.messages.parse({
-    model: MODEL,
-    max_tokens: 16000,
-    system: SYSTEM,
-    messages: [{ role: 'user', content: prompt(job, chunk, part) }],
-    output_config: { effort: 'medium', format: betaZodOutputFormat(Output) },
-    // If the model declines a request, the API retries it on a fallback model in the same call.
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-  });
+export type Usage = { input: number; output: number; requests: number; cached: number };
+
+/** Keep only well-formed dates and times; the schema cannot enforce the pattern. */
+function clean(items: ExtractedItem[]): ExtractedItem[] {
+  return items
+    .filter((i) => /^\d{4}-\d{2}-\d{2}$/.test(i.date) && !Number.isNaN(Date.parse(i.date)))
+    .map((i) => ({ ...i, time: i.time && /^\d{2}:\d{2}$/.test(i.time) ? i.time : null, end_time: i.end_time && /^\d{2}:\d{2}$/.test(i.end_time) ? i.end_time : null }));
+}
+
+/** The answer is not in the cache and this run may not call the model. Not a failure. */
+class NotCached extends Error {}
+
+type Payer = { userId: number; ownKey: boolean };
+
+/** One request to the model, retried on errors that can pass (rate limits, server errors, dropped connections). */
+async function ask(client: Anthropic, job: Job, part: number) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await client.beta.messages.parse({
+        model: MODEL,
+        max_tokens: 16000,
+        system: SYSTEM,
+        messages: [{ role: 'user', content: prompt(job, job.chunks[part], part) }],
+        output_config: { effort: 'medium', format: betaZodOutputFormat(Output) },
+        // If the model declines a request, the API retries it on a fallback model in the same call.
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+      });
+    } catch (err) {
+      const status = err instanceof Anthropic.APIError ? err.status : undefined;
+      const passing = err instanceof Anthropic.APIConnectionError || status === 429 || (status !== undefined && status >= 500);
+      if (!passing || attempt >= RETRY_DELAYS_MS.length) throw err;
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+async function extractChunk(sql: Sql, client: () => Anthropic, job: Job, part: number, usage: Usage, cachedOnly: boolean, payer: Payer): Promise<ExtractedItem[]> {
+  const hash = promptHash(job, part);
+  const [hit] = await sql<{ items: ExtractedItem[] }[]>`SELECT items FROM extraction_cache WHERE prompt_hash = ${hash} AND version = ${EXTRACTOR_VERSION}`;
+  if (hit) {
+    usage.cached++;
+    return hit.items;
+  }
+  if (cachedOnly) throw new NotCached('not in the cache; left for a paid run');
+  const response = await ask(client(), job, part);
   usage.requests++;
   usage.input += response.usage.input_tokens;
   usage.output += response.usage.output_tokens;
   if (response.stop_reason === 'refusal') throw new Error(`model declined (${response.stop_details?.category ?? 'no category'})`);
   if (response.stop_reason === 'max_tokens') throw new Error('response was cut off at max_tokens');
   if (!response.parsed_output) throw new Error('response did not match the schema');
-  // Keep only well-formed dates and times; the schema cannot enforce the pattern.
-  return response.parsed_output.items.filter((i) => /^\d{4}-\d{2}-\d{2}$/.test(i.date) && !Number.isNaN(Date.parse(i.date))).map((i) => ({
-    ...i,
-    time: i.time && /^\d{2}:\d{2}$/.test(i.time) ? i.time : null,
-    end_time: i.end_time && /^\d{2}:\d{2}$/.test(i.end_time) ? i.end_time : null,
-  }));
+  const items = clean(response.parsed_output.items);
+  await sql`
+    INSERT INTO extraction_cache (prompt_hash, version, model, items, input_tokens, output_tokens, user_id, own_key)
+    VALUES (${hash}, ${EXTRACTOR_VERSION}, ${MODEL}, ${sql.json(items as any)}, ${response.usage.input_tokens}, ${response.usage.output_tokens}, ${payer.userId}, ${payer.ownKey})
+    ON CONFLICT DO NOTHING`;
+  return items;
 }
 
-export async function extractAll(db: DatabaseSync, opts: { limit?: number; log?: (line: string) => void } = {}) {
+/** The key that pays for a user's extraction: their own if they stored one, otherwise the host's. */
+async function apiKeyFor(sql: Sql, userId: number): Promise<string | undefined> {
+  const [u] = await sql<{ llm_key_enc: string | null }[]>`SELECT llm_key_enc FROM users WHERE id = ${userId}`;
+  return u?.llm_key_enc ? decrypt(u.llm_key_enc) : undefined; // undefined: the SDK reads ANTHROPIC_API_KEY
+}
+
+export async function extractAll(sql: Sql, userId: number, opts: { limit?: number; cachedOnly?: boolean; log?: (line: string) => void } = {}) {
   const log = opts.log ?? console.log;
-  const { jobs: all, skippedNoDates, skippedReference } = pendingJobs(db);
+  const { jobs: all, skips } = await pendingJobs(sql, userId);
   const jobs = opts.limit ? all.slice(0, opts.limit) : all;
-  const client = new Anthropic();
-  const usage: Usage = { input: 0, output: 0, requests: 0 };
+  for (const s of skips) {
+    await sql`INSERT INTO extraction_runs (revision_id, version, status) VALUES (${s.revisionId}, ${EXTRACTOR_VERSION}, ${s.status}) ON CONFLICT DO NOTHING`;
+  }
+
+  // The client is built only if something is not in the cache, so a fully cached run needs no key.
+  let anthropic: Anthropic | undefined;
+  const apiKey = await apiKeyFor(sql, userId);
+  // The SDK's own retries are switched off; `ask` does the retrying the SRS specifies.
+  const client = () => (anthropic ??= new Anthropic({ maxRetries: 0, ...(apiKey ? { apiKey } : {}) }));
+  const payer: Payer = { userId, ownKey: Boolean(apiKey) };
+  const usage: Usage = { input: 0, output: 0, requests: 0, cached: 0 };
   let items = 0;
   let failed = 0;
-
-  const insertItem = db.prepare(
-    `INSERT INTO extractions (revision_id, source_id, title, type, date, time, end_time, quote, confidence, priority, changes_earlier_date, note)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const clearItems = db.prepare('DELETE FROM extractions WHERE revision_id = ?');
-  const record = db.prepare('INSERT OR REPLACE INTO extraction_runs (revision_id, version, model, status, error, ran_at) VALUES (?, ?, ?, ?, ?, ?)');
+  let waiting = 0;
 
   async function run(job: Job) {
     try {
       const found: ExtractedItem[] = [];
-      for (let i = 0; i < job.chunks.length; i++) found.push(...(await extractChunk(client, job, job.chunks[i], i, usage)));
-      clearItems.run(job.revisionId);
-      for (const it of found) {
-        insertItem.run(job.revisionId, job.sourceId, it.title, it.type, it.date, it.time, it.end_time, it.quote, it.confidence, it.priority, it.changes_earlier_date ? 1 : 0, it.note);
-      }
-      record.run(job.revisionId, EXTRACTOR_VERSION, MODEL, 'ok', null, new Date().toISOString());
+      for (let i = 0; i < job.chunks.length; i++) found.push(...(await extractChunk(sql, client, job, i, usage, Boolean(opts.cachedOnly), payer)));
+      await sql.begin(async (tx) => {
+        await tx`DELETE FROM extractions WHERE revision_id = ${job.revisionId}`;
+        for (const it of found) {
+          await tx`INSERT INTO extractions (revision_id, source_id, title, type, date, time, end_time, quote, confidence, priority, changes_earlier_date, note)
+                   VALUES (${job.revisionId}, ${job.sourceId}, ${it.title}, ${it.type}, ${it.date}, ${it.time}, ${it.end_time}, ${it.quote}, ${it.confidence}, ${it.priority}, ${it.changes_earlier_date}, ${it.note})`;
+        }
+        await tx`
+          INSERT INTO extraction_runs (revision_id, version, status, model, prompt_hashes)
+          VALUES (${job.revisionId}, ${EXTRACTOR_VERSION}, 'ok', ${MODEL}, ${job.chunks.map((_, i) => promptHash(job, i))})
+          ON CONFLICT (revision_id, version) DO UPDATE SET status = 'ok', model = excluded.model, prompt_hashes = excluded.prompt_hashes, error = NULL, ran_at = now()`;
+      });
       items += found.length;
       log(`  ${String(found.length).padStart(2)} items  ${job.course.split(':')[0]}  ${job.kind}  ${job.title}`);
     } catch (err) {
+      if (err instanceof NotCached) {
+        waiting++; // unread until a run that is allowed to call the model
+        return;
+      }
       failed++;
-      // Not recorded as done, so the next run retries it (SRS: Extraction Pending).
-      log(`  FAILED  ${job.course.split(':')[0]}  ${job.kind}  ${job.title}: ${(err as Error).message}`);
+      // SRS 3.3.2: mark the document Extraction Pending, log the failure, retry on the next cycle.
+      const message = (err as Error).message.slice(0, 500);
+      console.error(`extraction failed for revision ${job.revisionId} (${job.title}): ${message}`);
+      await sql`
+        INSERT INTO extraction_runs (revision_id, version, status, error) VALUES (${job.revisionId}, ${EXTRACTOR_VERSION}, 'pending', ${message})
+        ON CONFLICT (revision_id, version) DO UPDATE SET status = 'pending', error = excluded.error, ran_at = now()`;
+      log(`  FAILED  ${job.course.split(':')[0]}  ${job.kind}  ${job.title}: ${message}`);
     }
   }
 
@@ -244,5 +305,5 @@ export async function extractAll(db: DatabaseSync, opts: { limit?: number; log?:
       for (let job = queue.shift(); job; job = queue.shift()) await run(job);
     }),
   );
-  return { considered: all.length, ran: jobs.length, skippedNoDates, skippedReference, items, failed, usage, model: MODEL };
+  return { considered: all.length, ran: jobs.length, skipped: skips, items, failed, waiting, usage, model: MODEL };
 }

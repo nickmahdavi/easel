@@ -156,6 +156,8 @@ a.pill:hover, .pill[aria-current] { background: color-mix(in srgb, var(--pigment
 .feed h2 { font: 700 17px var(--display); padding-bottom: 4px; }
 .feed p { color: var(--muted); max-width: 68ch; }
 .feed-row { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; }
+.feed-row .button { padding: 5px 12px; font-weight: 400; color: var(--ink); background: var(--panel); }
+.feed-row .button:hover { border-color: var(--ink); }
 .feed-row input { flex: 1 1 260px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); font-size: 13px; }
 
 .detail .when { font-size: 17px; font-weight: 500; }
@@ -170,6 +172,30 @@ a.pill:hover, .pill[aria-current] { background: color-mix(in srgb, var(--pigment
 .evidence li { display: grid; gap: 6px; }
 .evidence blockquote { margin: 0; padding: 6px 12px; border-left: 3px solid var(--pigment); background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; }
 .evidence-says { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+
+/* ---- Account */
+.signin { max-width: 440px; margin: 12vh auto 0; padding: 0 24px; display: grid; gap: 18px; }
+.signin h1 { font: 700 56px/1 var(--display); letter-spacing: -0.03em; }
+.signin p { font-size: 17px; }
+.button { display: inline-block; text-align: center; padding: 10px 16px; border-radius: 6px; border: 1px solid var(--line); text-decoration: none; font-weight: 500; }
+.button.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+.dev-login { display: grid; gap: 8px; padding: 14px; border: 1px dashed var(--muted); border-radius: 6px; }
+.dev-login label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.dev-login input, .dev-login button { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.app.one-pane { grid-template-columns: 232px minmax(0, 1fr); }
+.app.one-pane .detail-pane { display: none; }
+.settings { max-width: 720px; padding-bottom: 64px; }
+.settings > section { padding: 22px 20px 0; display: grid; gap: 10px; }
+.settings h2 { font: 700 19px var(--display); }
+.settings .notice { margin: 16px 20px 0; }
+.toggles { display: grid; gap: 4px; }
+.toggles label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.actions .danger { color: #b4233c; border-color: #b4233c; }
+.actions button:disabled { opacity: 0.6; cursor: default; }
+.rail-link.account { margin-top: 10px; }
+.admin { border-collapse: collapse; font-size: 14px; }
+.admin th, .admin td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
+.admin th { font-weight: 500; color: var(--muted); }
 
 /* ---- Narrow screens: one pane at a time */
 @media (max-width: 960px) {

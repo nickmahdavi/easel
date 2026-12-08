@@ -1,37 +1,25 @@
 // Stage 5: the iCalendar feed (RFC 5545) that calendar apps subscribe to.
 
-import { randomBytes } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Sql } from './db.ts';
+import { decrypt, encrypt, randomToken, sha256 } from './secrets.ts';
 import { toUtc } from './time.ts';
 
-/** The secret in the feed URL. Anyone with the URL can read the calendar, so it can be replaced. */
-export function feedToken(db: DatabaseSync, rotate = false): string {
-  const row = db.prepare("SELECT value FROM settings WHERE key = 'feed_token'").get() as { value: string } | undefined;
-  if (row && !rotate) return row.value;
-  const token = randomBytes(24).toString('hex');
-  db.prepare("INSERT INTO settings (key, value) VALUES ('feed_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(token);
+/**
+ * The secret in a user's feed URL. Anyone with the URL can read that calendar, so it can be replaced.
+ * Stored encrypted (to show the link again) plus a hash (to find the user from a request).
+ */
+export async function feedToken(sql: Sql, userId: number, rotate = false): Promise<string> {
+  const [u] = await sql<{ feed_token_enc: string | null }[]>`SELECT feed_token_enc FROM users WHERE id = ${userId}`;
+  if (u?.feed_token_enc && !rotate) return decrypt(u.feed_token_enc);
+  const token = randomToken(24);
+  await sql`UPDATE users SET feed_token_enc = ${encrypt(token)}, feed_token_hash = ${sha256(token)} WHERE id = ${userId}`;
   return token;
 }
 
-/**
- * An event as shown to the user: their edits applied over what the sources say.
- * Low-confidence events stay off the calendar until confirmed; rejected and vanished ones are left out.
- */
-export const EVENT_VIEW = `
-  SELECT e.id, e.course_id, c.code AS course_code, c.name AS course_name,
-         json_extract(c.raw, '$.time_zone') AS time_zone,
-         coalesce(e.user_title, e.title) AS title, e.type,
-         coalesce(e.user_date, e.date) AS date,
-         CASE WHEN e.user_time IS NOT NULL THEN nullif(e.user_time, '') ELSE e.time END AS time,
-         CASE WHEN e.user_time IS NOT NULL OR e.user_date IS NOT NULL THEN NULL ELSE e.end_time END AS end_time,
-         e.confidence, e.priority, e.conflict, e.gone, e.user_status,
-         (e.user_title IS NOT NULL OR e.user_date IS NOT NULL OR e.user_time IS NOT NULL) AS edited,
-         e.title AS source_title, e.date AS source_date, e.time AS source_time,
-         e.created_at, e.updated_at, e.changed_at, e.viewed_at,
-         (e.user_status IS NULL AND e.gone = 0 AND (e.confidence = 'low' OR e.conflict = 1)) AS needs_review,
-         (coalesce(e.user_status, '') <> 'rejected' AND (e.gone = 0 OR e.user_status = 'confirmed')
-           AND (e.confidence <> 'low' OR e.user_status = 'confirmed')) AS on_calendar
-  FROM events e JOIN courses c ON c.id = e.course_id`;
+export async function userForFeedToken(sql: Sql, token: string): Promise<number | null> {
+  const [u] = await sql<{ id: number }[]>`SELECT id FROM users WHERE feed_token_hash = ${sha256(token)}`;
+  return u?.id ?? null;
+}
 
 const escapeText = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
 
@@ -55,15 +43,15 @@ function fold(line: string): string {
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 const TYPE_LABEL: Record<string, string> = { exam: 'Exam', quiz: 'Quiz', assignment: 'Assignment', project: 'Project', presentation: 'Presentation', schedule_change: 'Schedule change', review_session: 'Review session', other: 'Event' };
 
-export function buildFeed(db: DatabaseSync, appUrl: string): string {
-  const events = db.prepare(`SELECT * FROM (${EVENT_VIEW}) WHERE on_calendar = 1 ORDER BY date, time`).all() as any[];
-  const sources = db.prepare(
-    `SELECT DISTINCT s.title, s.kind FROM event_evidence v JOIN sources s ON s.id = v.source_id WHERE v.event_id = ? ORDER BY v.from_canvas DESC`,
-  );
+export async function buildFeed(sql: Sql, userId: number, appUrl: string): Promise<string> {
+  const events = await sql<any[]>`SELECT * FROM event_view WHERE user_id = ${userId} AND on_calendar ORDER BY date, time`;
+  const sourceRows = await sql<{ event_id: number; title: string; kind: string }[]>`
+    SELECT DISTINCT v.event_id, s.title, s.kind, v.from_canvas FROM event_evidence v JOIN sources s ON s.id = v.source_id
+    WHERE s.user_id = ${userId} ORDER BY v.from_canvas DESC`;
+  const sources = Map.groupBy(sourceRows, (r) => r.event_id);
 
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Easel//Course dates//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Easel', 'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H'];
   for (const e of events) {
-    const tz = e.time_zone ?? 'America/New_York';
     const updated = new Date(e.updated_at);
     lines.push('BEGIN:VEVENT');
     // The UID never changes for an event, so an update replaces it in the subscriber's calendar.
@@ -72,15 +60,15 @@ export function buildFeed(db: DatabaseSync, appUrl: string): string {
     lines.push(`LAST-MODIFIED:${stamp(updated)}`);
     lines.push(`SEQUENCE:${Math.floor(updated.getTime() / 1000)}`);
     if (e.time) {
-      const start = toUtc(e.date, e.time, tz);
-      const end = e.end_time ? toUtc(e.date, e.end_time, tz) : start; // a deadline is a moment, as in Canvas's own feed
+      const start = toUtc(e.date, e.time, e.time_zone);
+      const end = e.end_time ? toUtc(e.date, e.end_time, e.time_zone) : start; // a deadline is a moment, as in Canvas's own feed
       lines.push(`DTSTART:${stamp(start)}`, `DTEND:${stamp(end > start ? end : start)}`);
     } else {
       const next = new Date(Date.parse(`${e.date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
       lines.push(`DTSTART;VALUE=DATE:${e.date.replaceAll('-', '')}`, `DTEND;VALUE=DATE:${next.replaceAll('-', '')}`);
     }
     lines.push(`SUMMARY:${escapeText(`${e.course_code}: ${e.title}`)}`);
-    const from = (sources.all(e.id) as any[]).map((s) => `${s.title} (${s.kind.replace('_', ' ')})`).join('; ');
+    const from = (sources.get(e.id) ?? []).map((s) => `${s.title} (${s.kind.replace('_', ' ')})`).join('; ');
     const link = `${appUrl}/#/dates/${e.id}`;
     lines.push(`DESCRIPTION:${escapeText([e.course_name, TYPE_LABEL[e.type] ?? 'Event', from ? `From: ${from}` : '', e.conflict ? 'Sources disagree about this date.' : '', link].filter(Boolean).join('\n'))}`);
     lines.push(`URL:${link}`);

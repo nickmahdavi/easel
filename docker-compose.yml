@@ -1,0 +1,36 @@
+# Easel: Postgres plus the app. `docker compose up db` is enough for local
+# development (run the app with `npm run dev`); `docker compose up` runs both.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: easel
+      POSTGRES_PASSWORD: easel
+      POSTGRES_DB: easel
+    ports:
+      - "127.0.0.1:5433:5432" # 5433 on the host, so it does not collide with a local Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U easel -d easel"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://easel:easel@db:5432/easel
+      HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:4317:4317"
+    volumes:
+      - blobs:/app/data/blobs
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  blobs:

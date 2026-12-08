@@ -3,7 +3,7 @@
 // later quote can be traced back to where it came from.
 
 import { readFileSync } from 'node:fs';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Sql } from './db.ts';
 import { strFromU8, unzipSync } from 'fflate';
 import { extractText } from 'unpdf';
 import { blobPath } from './sync.ts';
@@ -64,15 +64,11 @@ export async function convert(bytes: Buffer, contentType: string, name: string):
   return { text: null, method: 'unsupported' };
 }
 
-/** Convert every stored file that has not been converted yet. */
-export async function convertAll(db: DatabaseSync, log = console.log) {
-  const todo = db
-    .prepare(
-      `SELECT DISTINCT r.blob_sha AS sha, json_extract(r.content, '$.content_type') AS type, json_extract(r.content, '$.name') AS name
-       FROM revisions r WHERE r.blob_sha IS NOT NULL AND r.blob_sha NOT IN (SELECT blob_sha FROM texts)`,
-    )
-    .all() as { sha: string; type: string; name: string }[];
-  const insert = db.prepare('INSERT OR REPLACE INTO texts (blob_sha, text, method, pages, error, converted_at) VALUES (?, ?, ?, ?, ?, ?)');
+/** Convert every stored file that has not been converted yet. Shared across users: a file is converted once. */
+export async function convertAll(sql: Sql, log: (line: string) => void = console.log) {
+  const todo = await sql<{ sha: string; type: string | null; name: string | null }[]>`
+    SELECT DISTINCT ON (r.blob_sha) r.blob_sha AS sha, r.content->>'content_type' AS type, r.content->>'name' AS name
+    FROM revisions r WHERE r.blob_sha IS NOT NULL AND NOT EXISTS (SELECT 1 FROM texts t WHERE t.blob_sha = r.blob_sha)`;
 
   const tally: Record<string, number> = {};
   for (const f of todo) {
@@ -87,7 +83,10 @@ export async function convertAll(db: DatabaseSync, log = console.log) {
     }
     const label = out.text === '' ? `${out.method} (no text)` : out.method;
     tally[label] = (tally[label] ?? 0) + 1;
-    insert.run(f.sha, out.text, out.method, out.pages ?? null, error, new Date().toISOString());
+    // Postgres text cannot hold NUL bytes, which some PDFs produce.
+    const text = out.text?.replaceAll('\u0000', '') ?? null;
+    await sql`INSERT INTO texts (blob_sha, text, method, pages, error) VALUES (${f.sha}, ${text}, ${out.method}, ${out.pages ?? null}, ${error})
+              ON CONFLICT (blob_sha) DO NOTHING`;
   }
   return { converted: todo.length, tally };
 }

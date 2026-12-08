@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, KIND_LABEL, TYPE_LABEL, type EventDetail as Event, type EventPatch } from './api.ts';
-import { dateMoved, eventState, eventTime } from './Dates.tsx';
+import { dateMoved, eventState, eventTime, isUpdated } from './Dates.tsx';
 import { fmtDate, fmtDay } from './util.ts';
 
 type Props = { id: number; pigment: (courseId: number) => string; backHref: string; onChanged: () => void };
@@ -22,7 +22,7 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
       .then((e) => {
         setEvent(e);
         // Opening an event clears its "date changed" marker.
-        if (dateMoved(e)) api.updateEvent(id, { viewed: true }).then(onChanged);
+        if (isUpdated(e)) api.updateEvent(id, { viewed: true }).then(onChanged);
       })
       .catch((e: Error) => setError(e.message));
   }, [id]);
@@ -55,7 +55,7 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
       <a className="back" href={backHref}>Back to dates</a>
       <header>
         <p className="where">
-          {event.course_code}, {TYPE_LABEL[event.type].toLowerCase()}
+          {event.course_code}, {TYPE_LABEL[event.type].toLowerCase()}, {event.priority} priority
         </p>
         <h1>{event.title}</h1>
         <p className="when">
@@ -66,7 +66,11 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
 
       {event.gone ? <p className="notice">No source mentions this date any more. It may have been cancelled.</p> : null}
       {event.conflict ? <p className="notice warn">Your sources give different dates for this. Easel is showing the most recent one; check the sources below.</p> : null}
-      {dateMoved(event) && <p className="notice warn">This date changed since you last looked.</p>}
+      {dateMoved(event) ? (
+        <p className="notice warn">This date changed since you last looked.</p>
+      ) : isUpdated(event) ? (
+        <p className="notice warn">A source for this date was edited since you last looked. The date itself has not changed.</p>
+      ) : null}
 
       <section className="decide">
         <p>

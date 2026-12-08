@@ -1,6 +1,6 @@
 export type Kind = 'assignment' | 'announcement' | 'file' | 'page' | 'module' | 'discussion' | 'syllabus' | 'calendar_event';
 
-export type Course = { id: number; code: string; name: string; term: string | null; enabled: number; counts: Partial<Record<Kind, number>> };
+export type Course = { id: number; code: string; name: string; term: string | null; enabled: boolean; counts: Partial<Record<Kind, number>> };
 
 export type SourceRow = {
   id: number;
@@ -12,6 +12,7 @@ export type SourceRow = {
   first_seen_at: string;
   blob_sha: string | null;
   revisions: number;
+  extraction_pending: boolean | null;
   date: string | null;
   content_type: string | null;
   size: number | null;
@@ -32,6 +33,7 @@ export type Source = {
   deleted_at: string | null;
   first_seen_at: string;
   last_seen_at: string;
+  extraction_pending: boolean;
   revisions: Revision[];
   linksTo: Link[];
   linkedFrom: Link[];
@@ -54,29 +56,31 @@ export type CourseEvent = {
   end_time: string | null;
   starts_at: string | null; // UTC instant when timed
   confidence: 'canvas' | 'high' | 'medium' | 'low';
-  conflict: number;
-  gone: number;
+  priority: 'high' | 'medium' | 'low';
+  conflict: boolean;
+  gone: boolean;
   user_status: 'confirmed' | 'rejected' | null;
-  edited: number;
+  edited: boolean;
   source_title: string;
   source_date: string;
   source_time: string | null;
-  changed_at: string | null;
+  changed_at: string | null; // when the date or time last moved
+  source_edited_at: string | null; // when a source behind it was last edited in Canvas
   viewed_at: string | null;
-  needs_review: number;
-  on_calendar: number;
+  needs_review: boolean;
+  on_calendar: boolean;
   sources: number;
   submission: { submitted: boolean; graded: boolean; late: boolean; missing: boolean } | null;
 };
 export type Evidence = {
-  from_canvas: number;
+  from_canvas: boolean;
   title: string;
   date: string;
   time: string | null;
   confidence: string;
   quote: string;
   note: string | null;
-  changes_earlier_date: number;
+  changes_earlier_date: boolean;
   source_date: string;
   source_id: number;
   source_kind: Kind;
@@ -90,19 +94,40 @@ export const TYPE_LABEL: Record<EventType, string> = {
   schedule_change: 'Schedule change', review_session: 'Review session', other: 'Event',
 };
 
-async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
-  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? `Request failed (${res.status})`);
-  return res.json();
-}
+export type AuthConfig = { google: boolean; dev: boolean; domain: string };
+export type Me = { email: string; name: string | null; is_admin: boolean; canvas_host: string; canvas_connected: boolean; canvas_error: string | null; has_llm_key: boolean; sessions: number };
+export type AdminOverview = {
+  model_calls: number;
+  host_input_tokens: number;
+  host_output_tokens: number;
+  users: { email: string; canvas_connected: boolean; canvas_error: string | null; own_llm_key: boolean; sources: number; events: number; extraction_failures: number; input_tokens: number; output_tokens: number; last_sync: string | null }[];
+};
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path);
+/** Thrown when the server says nobody is signed in; the app shows the sign-in screen. */
+export class SignedOut extends Error {}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
+  if (res.status === 401) throw new SignedOut('Sign in to continue');
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? `Request failed (${res.status})`);
   return res.json();
 }
+const get = <T,>(path: string) => request<T>(path);
+const post = <T,>(path: string, body?: unknown) =>
+  request<T>(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
 
 export const api = {
+  authConfig: () => get<AuthConfig>('/auth/config'),
+  devLogin: (email: string) => post<{ ok: true }>('/auth/dev', { email }),
+  logout: (everywhere: boolean) => post<{ ok: true }>(everywhere ? '/auth/logout-all' : '/auth/logout'),
+  me: () => get<Me>('/api/me'),
+  deleteAccount: () => post<{ ok: true }>('/api/account/delete'),
+  connectCanvas: (token: string) => post<Me>('/api/canvas', { token }),
+  removeCanvas: () => post<Me>('/api/canvas/remove'),
+  setLlmKey: (key: string) => post<Me>('/api/llm-key', { key }),
+  removeLlmKey: () => post<Me>('/api/llm-key/remove'),
+  setCourseEnabled: (id: number, enabled: boolean) => post<Course[]>(`/api/courses/${id}`, { enabled }),
+  admin: () => get<AdminOverview>('/api/admin'),
   courses: () => get<Course[]>('/api/courses'),
   sources: (courseId: number) => get<SourceRow[]>(`/api/courses/${courseId}/sources`),
   source: (id: number) => get<Source>(`/api/sources/${id}`),

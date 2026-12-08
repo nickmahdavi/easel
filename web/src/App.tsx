@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, KIND_LABEL, KIND_ORDER, type Change, type Course, type CourseEvent, type Kind, type SourceRow, type SyncStatus } from './api.ts';
+import { Settings, SignIn } from './Account.tsx';
+import { api, KIND_LABEL, KIND_ORDER, SignedOut, type Change, type Course, type CourseEvent, type Kind, type Me, type SourceRow, type SyncStatus } from './api.ts';
 import { DatesPane, ReviewPane } from './Dates.tsx';
 import { Detail } from './Detail.tsx';
 import { EventDetail } from './EventDetail.tsx';
@@ -9,11 +10,13 @@ import { fileTypeLabel, fmtAgo, fmtDate, fmtDay, fmtSize } from './util.ts';
 const PIGMENTS = ['#1f4fbf', '#17795b', '#b4233c', '#a8730a', '#6a3fa3', '#0f7c8f'];
 
 // `sourceId` is the selected item: an event in the dates and review views, a Canvas item elsewhere.
-type Route = { view: 'dates' | 'review' | 'changes' | 'course'; courseId: number | null; sourceId: number | null };
+type Route = { view: 'dates' | 'review' | 'changes' | 'course' | 'settings' | 'signin'; message?: string; courseId: number | null; sourceId: number | null };
 
 function readRoute(): Route {
   const [, view, a, b] = location.hash.split('/');
   if (view === 'course') return { view: 'course', courseId: Number(a) || null, sourceId: Number(b) || null };
+  if (view === 'settings') return { view, courseId: null, sourceId: null };
+  if (view === 'signin') return { view, courseId: null, sourceId: null, message: a ? decodeURIComponent(a) : undefined };
   if (view === 'changes' || view === 'review') return { view, courseId: null, sourceId: Number(a) || null };
   return { view: 'dates', courseId: null, sourceId: Number(a) || null };
 }
@@ -31,6 +34,8 @@ export function App() {
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0); // bumps after a sync so panes reload
+  const [me, setMe] = useState<Me | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
 
   useEffect(() => {
     const on = () => setRoute(readRoute());
@@ -39,9 +44,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    Promise.all([api.courses(), api.changes(), api.sync(), api.events()])
-      .then(([c, ch, s, ev]) => (setCourses(c), setChanges(ch), setStatus(s), setEvents(ev), setError(null)))
-      .catch((e: Error) => setError(e.message));
+    Promise.all([api.courses(), api.changes(), api.sync(), api.events(), api.me()])
+      .then(([c, ch, s, ev, m]) => (setCourses(c), setChanges(ch), setStatus(s), setEvents(ev), setMe(m), setError(null)))
+      .catch((e: Error) => (e instanceof SignedOut ? setSignedOut(true) : setError(e.message)));
   }, [version]);
 
   // While a sync runs, poll; when it ends, reload everything.
@@ -68,8 +73,12 @@ export function App() {
   const active = (courses ?? []).filter((c) => c.enabled);
   const course = active.find((c) => c.id === route.courseId) ?? null;
 
+  if (signedOut) return <SignIn message={route.view === 'signin' ? (route.message ?? null) : null} />;
+  // A new account has nothing to show until Canvas is connected, so it starts in Settings.
+  const view = me && !me.canvas_connected && !courses?.length ? 'settings' : route.view === 'signin' ? 'dates' : route.view;
+
   return (
-    <div className={`app ${route.sourceId ? 'has-detail' : ''} ${route.view === 'dates' ? 'wide-list' : ''}`}>
+    <div className={`app ${route.sourceId && view !== 'settings' ? 'has-detail' : ''} ${view === 'dates' ? 'wide-list' : ''} ${view === 'settings' ? 'one-pane' : ''}`}>
       <nav className="rail" aria-label="Courses">
         <a className="brand" href="#/dates">
           Easel
@@ -100,6 +109,12 @@ export function App() {
           ))}
         </ul>
         <SyncControl status={status} onStart={() => api.startSync().then(setStatus)} />
+        {me && (
+          <a className="rail-link account" href="#/settings" aria-current={view === 'settings' ? 'page' : undefined}>
+            <span>Settings</span>
+            <span className="count">{me.email.split('@')[0]}</span>
+          </a>
+        )}
       </nav>
 
       <main className="list-pane">
@@ -108,7 +123,9 @@ export function App() {
             <h2>Can't reach the Easel server</h2>
             <p>{error}. Start it with <code>npm run dev</code> and reload.</p>
           </div>
-        ) : !courses ? null : route.view === 'course' && course ? (
+        ) : !courses ? null : view === 'settings' && me ? (
+          <Settings me={me} courses={courses} onMe={(m) => (setMe(m), setVersion((v) => v + 1))} onCourses={(c) => (setCourses(c), setVersion((v) => v + 1))} />
+        ) : route.view === 'course' && course ? (
           <CoursePane key={`${course.id}-${version}`} course={course} color={pigment(course.id)} selected={route.sourceId} />
         ) : route.view === 'changes' ? (
           <ChangesPane changes={changes} courses={active} pigment={pigment} selected={route.sourceId} hasSynced={Boolean(status?.last)} />
@@ -217,6 +234,7 @@ function CoursePane({ course, color, selected }: { course: Course; color: string
                   {query && <span>{KIND_LABEL[r.kind][0]}</span>}
                   <RowMeta row={r} />
                   {r.deleted_at ? <span className="tag removed">Removed</span> : r.revisions > 1 ? <span className="tag edited">Edited</span> : null}
+                  {r.extraction_pending && <span className="tag late">Not read for dates yet</span>}
                 </span>
               </a>
             </li>

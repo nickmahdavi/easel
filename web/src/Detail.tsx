@@ -49,6 +49,10 @@ export function Detail({ id, pigment, backHref, linkTo }: Props) {
         <p className="notice">Removed from Canvas on {fmtDateTime(source.deleted_at)}. This is the last version Easel saw.</p>
       )}
 
+      {source.extraction_pending && (
+        <p className="notice warn">Easel couldn't read this for dates. It will try again the next time it checks Canvas.</p>
+      )}
+
       <Facts source={source} content={c} />
 
       {htmlField && c[htmlField] && <HtmlFrame html={c[htmlField]} base={origin} />}

@@ -23,7 +23,12 @@ export function eventState(e: CourseEvent, today = ymd(new Date())): { label: st
   if (eventDay(e) < today) return { label: null, cls: 'done' };
   return { label: null, cls: '' };
 }
-export const dateMoved = (e: CourseEvent) => Boolean(e.changed_at && (!e.viewed_at || e.viewed_at < e.changed_at));
+const unseen = (at: string | null, viewed: string | null) => Boolean(at && (!viewed || viewed < at));
+/** The date or time moved since the student last opened the event. */
+export const dateMoved = (e: CourseEvent) => unseen(e.changed_at, e.viewed_at);
+/** Anything about it changed since then: the date, or the text of a source behind it. Shown in bold until opened. */
+export const isUpdated = (e: CourseEvent) => dateMoved(e) || unseen(e.source_edited_at, e.viewed_at);
+export const updateLabel = (e: CourseEvent) => (dateMoved(e) ? 'Date changed' : isUpdated(e) ? 'Updated' : null);
 
 type PaneProps = { events: CourseEvent[]; pigment: (courseId: number) => string; selected: number | null };
 
@@ -108,8 +113,8 @@ export function DatesPane({ events, pigment, selected }: PaneProps) {
 
 function EventPill({ event: e, color, selected, today }: { event: CourseEvent; color: string; selected: boolean; today: string }) {
   const state = eventState(e, today);
-  const moved = dateMoved(e);
-  const spoken = [e.course_code, e.title, eventTime(e), state.label, moved ? 'date changed' : null].filter(Boolean).join(', ');
+  const moved = isUpdated(e);
+  const spoken = [e.course_code, e.title, eventTime(e), state.label, updateLabel(e)?.toLowerCase()].filter(Boolean).join(', ');
   return (
     <a href={`#/dates/${e.id}`} className={`pill ${state.cls} ${moved ? 'moved' : ''}`} style={{ '--pigment': color } as React.CSSProperties} aria-current={selected ? 'true' : undefined} aria-label={spoken} title={spoken}>
       <span className="pill-title">{e.title}</span>
@@ -125,7 +130,7 @@ function Legend() {
       <li><span className="pill graded"><span className="pill-title">Graded</span></span></li>
       <li><span className="pill late"><span className="pill-title">Late or missing</span></span></li>
       <li><span className="pill tentative"><span className="pill-title">Unconfirmed</span></span></li>
-      <li><span className="pill moved"><span className="pill-title">Date changed</span></span></li>
+      <li><span className="pill moved"><span className="pill-title">Updated</span></span></li>
     </ul>
   );
 }
@@ -159,13 +164,14 @@ function EventList({ events, pigment, selected, view, actions }: PaneProps & { v
                 return (
                   <li key={e.id} style={{ '--pigment': pigment(e.course_id) } as React.CSSProperties} className="event-row">
                     <a href={`#/${view}/${e.id}`} aria-current={selected === e.id ? 'true' : undefined}>
-                      <span className={`row-title ${state.cls.includes('done') ? 'struck' : ''} ${dateMoved(e) ? 'moved' : ''}`}>{e.title}</span>
+                      <span className={`row-title ${state.cls.includes('done') ? 'struck' : ''} ${isUpdated(e) ? 'moved' : ''}`}>{e.title}</span>
                       <span className="row-meta">
                         <span className="course-tag"><span className="chip small" aria-hidden />{e.course_code}</span>
                         <span>{TYPE_LABEL[e.type]}</span>
                         <span>{eventTime(e) ?? 'All day'}</span>
                         {state.label && <span className={`tag ${state.cls.split(' ')[0]}`}>{state.label}</span>}
-                        {dateMoved(e) && <span className="tag edited">Date changed</span>}
+                        {e.priority === 'high' && <span>High priority</span>}
+                        {updateLabel(e) && <span className="tag edited">{updateLabel(e)}</span>}
                       </span>
                     </a>
                     {actions?.(e)}
@@ -221,7 +227,7 @@ function FeedBox() {
     <section className="feed">
       <h2>Subscribe in your calendar app</h2>
       <p>
-        Add this link as a subscribed calendar and confirmed dates appear there and stay up to date. It works for calendar apps on this computer; Google Calendar can't reach it until Easel is hosted online.
+Confirmed dates appear in your calendar app and stay up to date. While Easel runs on this computer, only calendar apps on this computer can reach the link; Google Calendar and Outlook on the web need Easel hosted online.
       </p>
       <div className="feed-row">
         <input readOnly value={url} aria-label="Calendar link" onFocus={(e) => e.target.select()} />
@@ -234,6 +240,9 @@ function FeedBox() {
         >
           {copied ? 'Copied' : 'Copy link'}
         </button>
+        <a className="button" href={url.replace(/^https?:/, 'webcal:')}>Add to Apple Calendar</a>
+        <a className="button" href={`https://calendar.google.com/calendar/r?cid=${encodeURIComponent(url.replace(/^https?:/, 'webcal:'))}`} target="_blank" rel="noreferrer">Add to Google Calendar</a>
+        <a className="button" href={`https://outlook.live.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Easel`} target="_blank" rel="noreferrer">Add to Outlook</a>
         <button
           onClick={() => {
             if (confirm('Replace the calendar link? The old link stops working, and calendar apps using it will need the new one.')) api.rotateFeed().then((f) => setUrl(f.url));
