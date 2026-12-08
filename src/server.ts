@@ -230,24 +230,30 @@ async function event(userId: number, id: number) {
   return { ...withInstant(e), source_edited_at: edited?.at ?? null, evidence };
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** A real calendar date written YYYY-MM-DD. Rejects non-strings and dates like February 30. */
+const isDate = (v: unknown): v is string =>
+  typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** The user's decision about an event. Only these fields can be written. */
 async function updateEvent(userId: number, id: number, body: any) {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'Send a JSON object');
   const set: Record<string, string | null> = {};
   if ('status' in body) {
     if (![null, 'confirmed', 'rejected'].includes(body.status)) throw new HttpError(400, 'status must be confirmed, rejected or null');
     set.user_status = body.status;
   }
-  if ('title' in body) set.user_title = body.title ? String(body.title).slice(0, 200) : null;
+  if ('title' in body) {
+    if (body.title !== null && typeof body.title !== 'string') throw new HttpError(400, 'title must be text');
+    set.user_title = body.title ? body.title.slice(0, 200) : null;
+  }
   if ('date' in body) {
-    if (body.date !== null && (!DATE.test(body.date) || Number.isNaN(Date.parse(body.date)))) throw new HttpError(400, 'date must be YYYY-MM-DD');
+    if (body.date !== null && !isDate(body.date)) throw new HttpError(400, 'date must be YYYY-MM-DD');
     set.user_date = body.date;
   }
   if ('time' in body) {
     // null: use what the sources say. '': all day. 'HH:MM': that time.
-    if (body.time !== null && body.time !== '' && !TIME.test(body.time)) throw new HttpError(400, 'time must be HH:MM');
+    if (body.time !== null && body.time !== '' && !(typeof body.time === 'string' && TIME.test(body.time))) throw new HttpError(400, 'time must be HH:MM');
     set.user_time = body.time;
   }
   const decided = Object.keys(set).length > 0;
