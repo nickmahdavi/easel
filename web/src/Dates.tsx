@@ -32,11 +32,21 @@ export const dateMoved = (e: CourseEvent) => unseen(e.changed_at, e.viewed_at);
 export const isUpdated = (e: CourseEvent) => dateMoved(e) || unseen(e.source_edited_at, e.viewed_at);
 export const updateLabel = (e: CourseEvent) => (dateMoved(e) ? 'Date changed' : isUpdated(e) ? 'Updated' : null);
 
+const TOO_NARROW_FOR_MONTH = '(max-width: 679px)';
+
 type PaneProps = { events: CourseEvent[]; pigment: (courseId: number) => string; selected: number | null };
 
 export function DatesPane({ events, pigment, selected }: PaneProps) {
-  // A month grid has no room for titles on a phone, so small screens start in the list.
-  const [mode, setMode] = useState<'month' | 'list'>(() => (matchMedia('(max-width: 600px)').matches ? 'list' : 'month'));
+  // A month needs about 90 px a day to show a title in whole words. Below that width only the list is offered.
+  const [chosen, setMode] = useState<'month' | 'list'>('month');
+  const [narrow, setNarrow] = useState(() => matchMedia(TOO_NARROW_FOR_MONTH).matches);
+  useEffect(() => {
+    const q = matchMedia(TOO_NARROW_FOR_MONTH);
+    const on = () => setNarrow(q.matches);
+    q.addEventListener('change', on);
+    return () => q.removeEventListener('change', on);
+  }, []);
+  const mode = narrow ? 'list' : chosen;
   const [month, setMonth] = useState(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -64,7 +74,7 @@ export function DatesPane({ events, pigment, selected }: PaneProps) {
           <h1>Dates</h1>
           <p>Every deadline and exam Easel found, from Canvas and from your course documents.</p>
         </div>
-        <div className="seg" role="group" aria-label="View">
+        <div className="seg" role="group" aria-label="View" hidden={narrow}>
           <button aria-pressed={mode === 'month'} onClick={() => setMode('month')}>Month</button>
           <button aria-pressed={mode === 'list'} onClick={() => setMode('list')}>List</button>
         </div>

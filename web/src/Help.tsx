@@ -23,7 +23,7 @@ export const TOPICS: Topic[] = [
     title: 'Dates',
     body: [
       'Dates shows every deadline and exam Easel found: the due dates your instructors set in Canvas, and the ones they only wrote in a syllabus, an announcement or a file.',
-      'Month shows a calendar; List shows the same dates in order, starting from today. Each course has its own colour.',
+      'Month shows a calendar; List shows the same dates in order, starting from today. On a narrow screen, such as a phone, only the list is shown. Each course has its own colour.',
       'How an item looks tells you where it stands, and each state is also written out: struck through means done or past; a blue outline means graded; a red outline means late or missing; a dashed outline means Easel is unsure and wants you to check it; bold means it changed since you last opened it.',
       'Choose a date to see the exact sentence it came from, in every source that mentions it. From there you can confirm it, say it is not a real date, or edit its title, date or time.',
     ],

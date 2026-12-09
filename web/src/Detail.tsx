@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { focusOn } from './announce.ts';
+import { firstOpen, focusOn } from './announce.ts';
 import { api, KIND_LABEL, type Link, type Revision, type Source } from './api.ts';
 import { diffWords, fileTypeLabel, fmtDateTime, fmtSize, htmlToText, safeHtml } from './util.ts';
 
@@ -24,7 +24,7 @@ export function Detail({ id, pigment, backHref, linkTo }: Props) {
       (s) => {
         setSource(s);
         document.title = `${s.title} - Easel`;
-        focusOn('.detail h1'); // the pane just opened: start reading it here
+        if (firstOpen(`source:${id}`)) focusOn('.detail h1'); // the user just opened it: start reading here
       },
       (e: Error) => setError(e.message),
     );
@@ -134,7 +134,38 @@ function HtmlFrame({ html, base }: { html: string; base: string }) {
     setHeight(d.documentElement.scrollHeight);
     new ResizeObserver(() => setHeight(d.documentElement.scrollHeight)).observe(d.body);
   };
-  return <iframe ref={ref} className="html-frame" title="Content from Canvas" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} style={{ height }} onLoad={measure} />;
+  const focused = useFrameFocus(ref);
+  return <iframe ref={ref} className={`html-frame ${focused ? 'frame-focused' : ''}`} title="Content from Canvas" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} style={{ height }} onLoad={measure} />;
+}
+
+/**
+ * Whether keyboard focus is inside a frame. CSS cannot see it (`:focus` does not match the
+ * frame element), but the window loses focus to the frame and document.activeElement names it.
+ */
+function useFrameFocus(ref: React.RefObject<HTMLIFrameElement | null>) {
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    const check = () => setFocused(document.activeElement === ref.current);
+    const leave = () => setFocused(false);
+    addEventListener('blur', check);
+    addEventListener('focus', leave);
+    return () => (removeEventListener('blur', check), removeEventListener('focus', leave));
+  }, [ref]);
+  return focused;
+}
+
+function PdfFrame({ name, url }: { name: string; url: string }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const focused = useFrameFocus(ref);
+  return (
+    <>
+      {/* The browser's PDF viewer has many controls of its own; a new tab is the quicker way to read it with a keyboard. */}
+      <p>
+        <a href={url} target="_blank" rel="noreferrer">Open {name} in a new tab</a>
+      </p>
+      <iframe ref={ref} className={`pdf ${focused ? 'frame-focused' : ''}`} title={name} src={url} />
+    </>
+  );
 }
 
 const ITEM_TYPE: Record<string, string> = { File: 'File', Page: 'Page', Assignment: 'Assignment', Discussion: 'Discussion', Quiz: 'Quiz', ExternalUrl: 'Link', ExternalTool: 'External tool', SubHeader: '' };
@@ -164,7 +195,7 @@ function FileView({ revision, skipped }: { revision: Revision; skipped?: string 
     return <p className="notice">Easel doesn't have a copy of this file because {why}.</p>;
   }
   const url = `/api/blobs/${revision.blob_sha}`;
-  if (c.content_type === 'application/pdf') return <iframe className="pdf" title={c.name} src={url} />;
+  if (c.content_type === 'application/pdf') return <PdfFrame name={c.name} url={url} />;
   if (/^image\/(png|jpeg|gif|webp)$/.test(c.content_type)) return <img className="image" src={url} alt={c.name} />;
   return (
     <p>

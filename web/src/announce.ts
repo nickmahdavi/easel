@@ -24,3 +24,14 @@ export function focusOn(selector: string) {
     el.focus();
   });
 }
+
+// A detail pane takes focus when the user opens it. It is also re-mounted when data reloads
+// (a check of Canvas finishing), and must not take focus then: the user may be elsewhere.
+let opened: string | null = null;
+/** True the first time `key` is opened; false while the same one stays open. */
+export function firstOpen(key: string) {
+  if (opened === key) return false;
+  opened = key;
+  return true;
+}
+export const detailClosed = () => (opened = null);

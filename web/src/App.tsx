@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Settings, SignIn } from './Account.tsx';
-import { announce, focusOn, onAnnounce } from './announce.ts';
+import { announce, detailClosed, focusOn, onAnnounce } from './announce.ts';
 import { api, KIND_LABEL, KIND_ORDER, SignedOut, type Change, type Course, type CourseEvent, type Kind, type Me, type SourceRow, type SyncStatus } from './api.ts';
 import { DatesPane, ReviewPane } from './Dates.tsx';
 import { Detail } from './Detail.tsx';
@@ -83,15 +83,37 @@ export function App() {
 
   const onePane = view === 'settings' || view === 'help';
 
-  // Changing screen: name the page, and put focus at the top of the new content so a keyboard
-  // or screen-reader user is not left on a link in the rail (or nowhere, if their control vanished).
+  // Name the page in the browser tab.
   const screenName = view === 'course' ? (course?.code ?? 'Course') : { dates: 'Dates', review: 'To review', changes: 'What changed', settings: 'Settings', help: 'Help' }[view];
-  const firstScreen = useRef(true);
   useEffect(() => {
-    if (!route.sourceId) document.title = `${screenName} - Easel`;
-    if (firstScreen.current) firstScreen.current = false;
-    else if (!route.sourceId) focusOn('main');
-  }, [screenName, route.sourceId]);
+    if (signedOut) document.title = route.view === 'help' ? 'Help - Easel' : 'Sign in - Easel';
+    else if (!route.sourceId) document.title = `${screenName} - Easel`;
+  }, [screenName, route.sourceId, signedOut, route.view]);
+
+  // Where focus goes when the user navigates. Keyed on the address only, so data arriving
+  // after load (a course's name, a new account being sent to Settings) never moves focus.
+  //  - to another screen: the top of the new content, not left behind on a link in the rail;
+  //  - closing a detail: back to the item it was opened from, so the user carries on from there.
+  const place = `${route.view}/${route.courseId ?? ''}`;
+  const last = useRef({ place, sourceId: route.sourceId });
+  useEffect(() => {
+    const was = last.current;
+    last.current = { place, sourceId: route.sourceId };
+    if (route.sourceId) return; // a detail is open; it takes focus itself
+    detailClosed();
+    if (was.place === place && was.sourceId) {
+      requestAnimationFrame(() => (document.querySelector<HTMLElement>(`main a[href$="/${was.sourceId}"]`) ?? document.querySelector<HTMLElement>('main'))?.focus());
+    } else if (was.place !== place) {
+      focusOn('main');
+    }
+  }, [place, route.sourceId]);
+
+  // What was announced is cleared after a while, so it is not met again by someone reading the page from the top.
+  useEffect(() => {
+    if (!spoken) return;
+    const t = setTimeout(() => setSpoken(''), 8000);
+    return () => clearTimeout(t);
+  }, [spoken]);
   // The walkthrough for this screen, until the account has finished or skipped it.
   const introFor: Screen | null = me && courses && !error && view !== 'help' && !(view === 'course' && !course) && !me.intro_seen.includes(view) ? view : null;
 
@@ -160,7 +182,12 @@ export function App() {
         ) : view === 'help' ? (
           <Help section={route.section ?? null} signedOut={false} />
         ) : !courses ? null : view === 'settings' && me ? (
-          <Settings me={me} courses={courses} onMe={(m) => (!me.canvas_connected && m.canvas_connected && announce('Canvas connected. Easel is reading your courses.'), setMe(m), setVersion((v) => v + 1))} onCourses={(c) => (setCourses(c), setVersion((v) => v + 1))} />
+          <Settings me={me} courses={courses} onMe={(m) => {
+            // Connecting Canvas sends a new account from Settings to Dates without the address changing, so focus is placed by hand.
+            if (!me.canvas_connected && m.canvas_connected) (announce('Canvas connected. Easel is reading your courses.'), focusOn('main'));
+            setMe(m);
+            setVersion((v) => v + 1);
+          }} onCourses={(c) => (setCourses(c), setVersion((v) => v + 1))} />
         ) : route.view === 'course' && course ? (
           <CoursePane key={`${course.id}-${version}`} course={course} color={pigment(course.id)} selected={route.sourceId} />
         ) : route.view === 'changes' ? (

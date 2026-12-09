@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { announce, focusOn } from './announce.ts';
+import { announce, firstOpen, focusOn } from './announce.ts';
 import { api, KIND_LABEL, TYPE_LABEL, type EventDetail as Event, type EventPatch } from './api.ts';
 import { dateMoved, eventDay, eventState, eventTime, isUpdated } from './Dates.tsx';
 import { fmtDate, fmtDay } from './util.ts';
@@ -23,7 +23,7 @@ export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Pro
       .then((e) => {
         setEvent(e);
         document.title = `${e.title} - Easel`;
-        focusOn('.detail h1'); // the pane just opened: start reading it here
+        if (firstOpen(`event:${id}`)) focusOn('.detail h1'); // the user just opened it: start reading here
         // Opening an event clears its "date changed" marker.
         if (isUpdated(e)) api.updateEvent(id, { viewed: true }).then(onChanged);
       })
