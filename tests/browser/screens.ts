@@ -33,15 +33,24 @@ const toggle = (name: string | RegExp) => async (page: Page) => {
   await page.waitForTimeout(100);
 };
 const tab = toggle;
+/** Month / List, where they are offered: below 680 px the group is hidden and Dates is always the list. */
+const view = (name: RegExp) => async (page: Page) => {
+  const button = page.locator('.seg button', { hasText: name });
+  if ((await button.count()) && (await button.isVisible())) {
+    await button.click();
+    await page.waitForTimeout(100);
+  }
+};
 
 /** Every screen of the standard state (section 6.1 of the test document). `main` marks the ones photographed. */
 export function standardScreens(i: Ids): Screen[] {
   const item = (key: string) => `#/course/${i.course}/${i.src[key]}`;
   return [
-    { name: 'dates-month', hash: '#/dates', then: toggle(/^Month$/), main: true }, // Dates opens in List at 600 px or less
-    { name: 'dates-list', hash: '#/dates', then: toggle(/^List$/), main: true },
+    { name: 'dates-month', hash: '#/dates', then: view(/^Month$/), main: true }, // Dates opens in List at 600 px or less
+    { name: 'dates-list', hash: '#/dates', then: view(/^List$/), main: true },
     { name: 'event-canvas-dated', hash: `#/dates/${i.ev.hw1}`, main: true },
-    { name: 'month-with-date-open', hash: `#/dates/${i.ev.hw1}`, then: async (page) => { if (await page.getByRole('button', { name: /^Month$/ }).isVisible()) await toggle(/^Month$/)(page); }, main: true },
+    { name: 'month-with-date-open', hash: `#/dates/${i.ev.hw1}`, then: view(/^Month$/), main: true },
+    { name: 'dates-month-next', hash: '#/dates', then: async (page) => { await view(/^Month$/)(page); const later = page.getByRole('button', { name: 'Later', exact: true }); if (await later.count()) await later.click(); await page.waitForTimeout(100); } },
     { name: 'event-unconfirmed', hash: `#/review/${i.ev.final}`, main: true },
     {
       name: 'event-edit-form',
@@ -99,8 +108,8 @@ export function changedScreens(i: Ids): Screen[] {
     { name: 'changes-listed', hash: '#/changes', main: true },
     { name: 'changes-item-edited', hash: item('assignment:Homework 2'), main: true },
     { name: 'changes-item-removed', hash: item('announcement:Welcome') },
-    { name: 'dates-month-after-change', hash: '#/dates', then: toggle(/^Month$/), main: true },
-    { name: 'dates-list-after-change', hash: '#/dates', then: toggle(/^List$/) },
+    { name: 'dates-month-after-change', hash: '#/dates', then: view(/^Month$/), main: true },
+    { name: 'dates-list-after-change', hash: '#/dates', then: view(/^List$/) },
     { name: 'review-with-conflict', hash: '#/review', main: true },
     { name: 'event-sources-disagree', hash: `#/review/${i.ev.hw1}`, main: true },
     { name: 'event-date-changed', hash: `#/dates/${i.ev.hw4}` },

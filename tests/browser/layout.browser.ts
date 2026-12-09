@@ -11,13 +11,13 @@ import { browserSuite, open, overflow, record, settle, SHOTS } from './harness.t
 import { changedScreens, ids, show, standardScreens, teacherChanges, type Screen } from './screens.ts';
 
 const b = browserSuite();
-const WIDTHS = [360, 480, 768, 1024, 1280, 1920];
+const WIDTHS = [360, 480, 680, 768, 960, 1024, 1180, 1280, 1920];
 const SHOT_AT = new Set([360, 1280]);
 
 async function measure(page: Page, name: string, width: number, shot: boolean): Promise<string[]> {
   const o = await overflow(page);
   record('layout', `${name}@${width}`, o);
-  if ((shot && SHOT_AT.has(width)) || (width === 1024 && /^(dates-month|month-with-date-open)$/.test(name)) || (width === 768 && name === 'month-with-date-open')) await page.screenshot({ path: resolve(SHOTS, `${name}-${width}.png`), fullPage: true });
+  if ((shot && SHOT_AT.has(width)) || ([680, 1024, 1180].includes(width) && /^(dates-month|month-with-date-open|dates-month-next)$/.test(name))) await page.screenshot({ path: resolve(SHOTS, `${name}-${width}.png`), fullPage: true });
   const problems: string[] = [];
   if (o.sideways) problems.push(`${name} at ${width}: the page scrolls sideways (content ${o.scrollWidth}px in a ${o.clientWidth}px window); sticking out: ${o.offenders.join('; ') || '(not identified)'}`);
   if (o.broken.length) problems.push(`${name} at ${width}: month items broken inside a word (tallest item ${o.tallestItem}px, tallest day ${o.tallestDay}px): ${o.broken.slice(0, 4).join('; ')}${o.broken.length > 4 ? `; and ${o.broken.length - 4} more` : ''}`);
@@ -91,37 +91,67 @@ test('TC-INT-07 Settings with the administrator table fits from 360 to 1920', as
   assert.deepEqual(problems, []);
 });
 
-test('TC-INT-07 step 2 [stand-in] at 360 the Month view (reached with "Month"; Dates opens in List there) keeps items inside their days, readable and selectable', async () => {
+test('TC-INT-07 step 2 [stand-in] Month is offered only from 680 px; below that Dates is the list, with the state words', async () => {
   const a = await standardState(b.ctx);
-  const { page, context } = await open(b, a, { width: 360, height: 800 });
-  const opensIn = await page.locator('.seg button[aria-pressed=true]').innerText();
-  await page.getByRole('button', { name: /^Month$/ }).click();
-  await page.locator('.grid').waitFor();
-  const o = await overflow(page);
-  const pills = await page.evaluate(() =>
-    [...document.querySelectorAll('a.pill')].map((el) => {
-      const r = el.getBoundingClientRect();
-      const t = el.querySelector('.pill-title') as HTMLElement;
-      const lines = Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight));
-      return { title: t.textContent, width: Math.round(r.width), height: Math.round(r.height), lines, insideCell: r.right <= el.parentElement!.getBoundingClientRect().right + 1 && r.left >= el.parentElement!.getBoundingClientRect().left - 1, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
-    }),
-  );
-  record('layout', 'month-pills@360', { opensIn, pills, broken: o.broken, tallestItem: o.tallestItem, tallestDay: o.tallestDay });
-  await page.screenshot({ path: resolve(SHOTS, 'dates-month-360-after-pressing-month.png'), fullPage: true });
   const problems: string[] = [];
-  if (opensIn !== 'List') problems.push(`Dates opens in ${opensIn} at 360, not List`);
-  for (const [n, p] of pills.entries()) {
-    if (!p.insideCell) problems.push(`"${p.title}" overflows its day`);
-    // WCAG 2.2 AA 2.5.8 Target Size (Minimum): 24 by 24 CSS px, or else no other target within 24 px of its centre.
-    const crowded = pills.some((q, m) => m !== n && Math.hypot(q.cx - p.cx, q.cy - p.cy) < 24);
-    if ((p.width < 24 || p.height < 24) && crowded) problems.push(`"${p.title}" is a ${p.width}x${p.height}px target with another target within 24px of its centre (WCAG 2.5.8)`);
-    if (p.width < 24 || p.height < 24) problems.push(`"${p.title}" is a ${p.width}x${p.height}px target`);
+  const seen: Record<string, unknown> = {};
+  for (const width of [360, 480, 679, 680]) {
+    const { page, context } = await open(b, a, { width, height: 800 });
+    const seg = page.locator('.seg');
+    const offered = (await seg.count()) > 0 && (await seg.isVisible());
+    const grid = await page.locator('.grid').count();
+    const rows = await page.locator('.event-row').count();
+    const o = await overflow(page);
+    seen[width] = { monthListOffered: offered, grid, rows, broken: o.broken, tallestItem: o.tallestItem };
+    if (width < 680) {
+      if (offered) problems.push(`${width}: Month/List is offered`);
+      if (grid || !rows) problems.push(`${width}: Dates is not the list (grid ${grid}, rows ${rows})`);
+      const words = await page.locator('.event-row .tag').allInnerTexts();
+      for (const w of ['Missing', 'Late', 'Graded', 'Unconfirmed']) if (!words.includes(w)) problems.push(`${width}: the list has no "${w}"`);
+    } else {
+      if (!offered || !grid) problems.push(`${width}: Month is not offered or not shown (offered ${offered}, grid ${grid})`);
+      if (o.broken.length) problems.push(`${width}: ${o.broken.join('; ')}`);
+    }
+    await context.close();
   }
-  if (o.broken.length) problems.push(`titles are broken inside words, up to ${Math.max(...pills.map((p) => p.lines))} lines each (tallest item ${o.tallestItem}px, tallest day ${o.tallestDay}px): ${o.broken.slice(0, 3).join('; ')}`);
-  // Each can still be selected.
-  await page.locator('a.pill').first().click();
+  // Resizing across the line with the month showing.
+  const { page, context } = await open(b, a, { width: 900, height: 800 });
+  await page.locator('.grid').waitFor();
+  await page.setViewportSize({ width: 500, height: 800 });
   await settle(page);
-  assert.match(await page.evaluate(() => location.hash), /^#\/dates\/\d+$/, 'an item in the month can be selected at 360');
+  seen['900 -> 500'] = { grid: await page.locator('.grid').count(), rows: await page.locator('.event-row').count(), sideways: (await overflow(page)).sideways };
+  if (await page.locator('.grid').count()) problems.push('narrowing the window from 900 to 500 leaves the month showing');
+  await page.setViewportSize({ width: 900, height: 800 });
+  await settle(page);
+  if (!(await page.locator('.grid').count())) problems.push('widening again does not bring the month back');
   await context.close();
+  record('layout', 'where Month is offered', seen);
+  assert.deepEqual(problems, []);
+});
+
+test('TC-INT-07 [stand-in] To review at 960 px or less: the two buttons sit under the title and the title keeps whole words', async () => {
+  const a = await standardState(b.ctx);
+  const problems: string[] = [];
+  const seen: Record<string, unknown> = {};
+  for (const width of [360, 480, 768, 960]) {
+    const { page, context } = await open(b, a, { width, height: 800, hash: '#/review' });
+    await page.locator('.event-row').first().waitFor();
+    const m = await page.locator('.event-row').first().evaluate((li) => {
+      const link = li.querySelector('a')!.getBoundingClientRect();
+      const actions = li.querySelector('.row-actions')!.getBoundingClientRect();
+      const t = li.querySelector('.row-title') as HTMLElement;
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;font:' + getComputedStyle(t).font;
+      document.body.append(probe);
+      const widest = Math.max(...(t.textContent ?? '').split(/\s+/).map((w) => ((probe.textContent = w), probe.getBoundingClientRect().width)));
+      probe.remove();
+      return { linkWidth: Math.round(link.width), actionsBelow: actions.top >= link.bottom - 1, titleWidth: t.clientWidth, widestWord: Math.round(widest), row: Math.round(li.getBoundingClientRect().width) };
+    });
+    seen[width] = m;
+    if (!m.actionsBelow) problems.push(`${width}: the buttons are beside the title, not under it (link ${m.linkWidth}px of a ${m.row}px row)`);
+    if (m.widestWord > m.titleWidth) problems.push(`${width}: the title is broken inside a word (${m.titleWidth}px for a ${m.widestWord}px word)`);
+    await context.close();
+  }
+  record('layout', 'To review rows', seen);
   assert.deepEqual(problems, []);
 });

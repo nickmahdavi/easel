@@ -328,8 +328,9 @@ test('TC-INT-06 step 3 [stand-in] open EV-5 from the month, edit its date and sa
   await land(page);
   notes['after "Back to dates": focus'] = await where(page);
   notes['after "Back to dates": is the detail pane closed'] = (await page.locator('.detail h1').count()) === 0;
-  const toItemAgain = await tabUntil(page, named(/^Homework 5/, 'list'), { max: 60 });
-  notes['after "Back to dates": Tab presses to get back to the item that was open (before the fix: 0, focus never left it)'] = toItemAgain;
+  const backOn = await stop(page);
+  if (!backOn || backOn.pane !== 'list' || !/^Homework 5/.test(backOn.name)) problems.push(`after "Back to dates" focus is on ${await where(page)}, not the Homework 5 item it was opened from`);
+  else if (!backOn.indicator) problems.push('after "Back to dates" the item has focus but shows no focus indicator (focus was set by script)');
   // Without closing: from the detail heading back to the item it belongs to.
   await page.keyboard.press('Enter');
   await page.locator('.detail-pane h1').waitFor();
@@ -511,6 +512,8 @@ test('TC-INT-06 [stand-in] course screen: kind filters, search, open an item, co
   if (back?.name !== 'Back to list') problems.push(`Shift+Tab from an item's heading lands on "${back?.name}", not "Back to list"`);
   await page.keyboard.press('Enter');
   await land(page);
+  const backRow = await stop(page);
+  if (!backRow || backRow.pane !== 'list' || !/^Quiz 1/.test(backRow.name)) problems.push(`after "Back to list" focus is on ${await where(page)}, not the Quiz 1 row it was opened from`);
   notes['after "Back to list": focus, then Tab'] = await whereThenTab(page);
   notes['after "Back to list": search text kept'] = await page.getByRole('searchbox').inputValue();
   rec('course screen', notes);
@@ -620,7 +623,7 @@ test('TC-INT-06 [stand-in] at 360 px: opening a date and going back keep the key
   const { page, context } = await open(b, a, { width: 360, height: 800 });
   const notes: Record<string, unknown> = {};
   const problems: string[] = [];
-  notes['Dates opens in'] = await page.locator('.seg button[aria-pressed=true]').innerText();
+  notes['Month/List offered'] = await page.locator('.seg').isVisible();
   await top(page);
   assert.ok((await tabUntil(page, named(/^Homework 1/, 'list'))) > 0);
   await page.keyboard.press('Enter');
@@ -638,8 +641,11 @@ test('TC-INT-06 [stand-in] at 360 px: opening a date and going back keep the key
   await page.keyboard.press('Enter');
   await page.locator('.event-row').first().waitFor();
   await land(page);
-  if (!(await focusIs(page, 'main'))) problems.push(`after "Back to dates" at 360 focus is on ${await where(page)}`);
-  notes['after "Back to dates"'] = { focus: await where(page), scrollY: await page.evaluate(() => Math.round(scrollY)), mode: await page.locator('.seg button[aria-pressed=true]').innerText() };
+  const backOn = await stop(page);
+  if (!backOn || backOn.pane !== 'list' || !/^Homework 1/.test(backOn.name)) problems.push(`after "Back to dates" at 360 focus is on ${await where(page)}, not the Homework 1 row`);
+  notes['after "Back to dates": the row is in the window'] = await page.evaluate(() => { const r = document.activeElement!.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+  if (!notes['after "Back to dates": the row is in the window']) problems.push('after "Back to dates" at 360 the focused row is outside the window');
+  notes['after "Back to dates"'] = { focus: await where(page), scrollY: await page.evaluate(() => Math.round(scrollY)) };
   notes['after "Back to dates": next Tab'] = await whereThenTab(page);
   // From To review the link is named for where it goes.
   await go(page, '#/review');
@@ -708,4 +714,180 @@ test('TC-INT-06 a new account: focus when the app first shows Settings', async (
   rec('new account, first load', { title: await page.title(), focus: at, firstTab: first?.name });
   await context.close();
   assert.equal(first?.name, 'Skip to content', `on first load focus is already on ${at}, so the first Tab lands on "${first?.name}" and passes over the skip link and the navigation`);
+});
+
+// ---- Round 3
+
+test('TC-INT-06 [stand-in] 961 to 1179 px: an open date replaces the calendar; focus on open and on close; the skip link with a date open', async () => {
+  const a = await standardState(ctx);
+  const problems: string[] = [];
+  const notes: Record<string, unknown> = {};
+  for (const width of [1024, 1179, 1180, 360]) {
+    const { page, context } = await open(b, a, { width, height: 800 });
+    const n: Record<string, unknown> = {};
+    await top(page);
+    assert.ok((await tabUntil(page, named(/^Homework 5/, 'list'), { max: 60 })) > 0, `${width}: Homework 5 can be reached`);
+    await page.keyboard.press('Enter');
+    await page.locator('.detail h1').waitFor();
+    await land(page);
+    n['list pane shown beside the date'] = await page.locator('main').isVisible();
+    n['focus after opening'] = await where(page);
+    if (!(await focusIs(page, '.detail h1'))) problems.push(`${width}: after opening, focus is on ${await where(page)}`);
+    const back = page.locator('.detail .back');
+    n['"Back to dates" on screen before it has focus'] = await back.evaluate((el) => el.getBoundingClientRect().left >= 0);
+    if (width < 1180 && !n['"Back to dates" on screen before it has focus']) problems.push(`${width}: the list is hidden but "Back to dates" is off-screen until focused`);
+    // The skip link, with a date open.
+    await top(page);
+    await page.keyboard.press('Tab');
+    const first = await stop(page);
+    await page.keyboard.press('Enter');
+    await land(page);
+    const afterSkip = await stop(page);
+    n['skip link with a date open: focus after Enter'] = await where(page);
+    n['<main> on the page while the date is open'] = await page.evaluate(() => { const m = document.querySelector('main'); return m ? getComputedStyle(m).display : 'absent'; });
+    if (first?.name === 'Skip to content' && afterSkip?.name === 'Skip to content') problems.push(`${width}: with a date open, "Skip to content" does nothing (its target <main> is display: ${n['<main> on the page while the date is open']}); focus stays on the link`);
+    // Close with the Back link.
+    await page.evaluate(() => (document.querySelector('.detail h1') as HTMLElement).focus());
+    await page.keyboard.press('Shift+Tab');
+    const onBack = await stop(page);
+    if (onBack?.name !== 'Back to dates') problems.push(`${width}: Shift+Tab from the heading lands on "${onBack?.name}"`);
+    await page.keyboard.press('Enter');
+    await land(page);
+    const after = await stop(page);
+    n['focus after "Back to dates"'] = after ? `${after.pane}: ${after.tag} "${after.name.slice(0, 30)}" indicator=${after.indicator} ${after.obscured ?? 'on screen'}` : 'nothing';
+    if (!after || after.pane !== 'list' || !/^Homework 5/.test(after.name)) problems.push(`${width}: after "Back to dates" focus is on ${await where(page)}, not Homework 5`);
+    else if (!after.indicator || after.obscured) problems.push(`${width}: after "Back to dates" Homework 5 has focus but ${after.indicator ? after.obscured : 'shows no focus indicator'}`);
+    // Open it again: it must take focus again.
+    await page.keyboard.press('Enter');
+    await page.locator('.detail h1').waitFor();
+    await land(page);
+    if (!(await focusIs(page, '.detail h1'))) problems.push(`${width}: opening the same date a second time leaves focus on ${await where(page)}`);
+    // Close by choosing "Dates" in the rail.
+    await top(page);
+    await tabUntil(page, named(/^Dates$/, 'rail'), { max: 10 });
+    await page.keyboard.press('Enter');
+    await land(page);
+    n['focus after closing with "Dates" in the rail'] = await where(page);
+    notes[width] = n;
+    await context.close();
+  }
+  rec('open and close a date by width', notes);
+  assert.deepEqual(problems, []);
+});
+
+test('TC-INT-06 [stand-in] the same item reached by another address still takes focus; a removed date falls back to <main>', async () => {
+  const a = await standardState(ctx);
+  const i = await ids(a);
+  const problems: string[] = [];
+  const { page, context } = await open(b, a, { hash: '#/review' });
+  await top(page);
+  await tabUntil(page, named(/^Final project/, 'list'), { max: 30 });
+  await page.keyboard.press('Enter');
+  await page.locator('.detail h1').waitFor();
+  await land(page);
+  // The same date, now through Dates (address changes from #/review/id to #/dates/id).
+  await go(page, `#/dates/${i.ev.final}`);
+  await page.locator('.detail h1').waitFor();
+  await land(page);
+  const second = await where(page);
+  if (!(await focusIs(page, '.detail h1'))) problems.push(`going from #/review/<id> to #/dates/<id> (same date) leaves focus on ${second}, not the detail heading`);
+  // Reject it from the Dates detail: it leaves the Dates list. Then Back: nothing to return to.
+  await tabUntil(page, named(/^Not a real date$/, 'detail'), { max: 20 });
+  await page.keyboard.press('Enter');
+  await page.locator('.detail').getByText(/^You removed this\./).waitFor();
+  await land(page);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
+  await land(page);
+  const after = await where(page);
+  rec('fallbacks', { sameDateByAnotherAddress: second, afterBackFromARemovedDate: after });
+  if (!(await focusIs(page, 'main'))) problems.push(`after "Back to dates" from a date that is no longer listed, focus is on ${after}, not <main>`);
+  await context.close();
+  assert.deepEqual(problems, []);
+});
+
+test('TC-INT-06 the frame focus outline appears when focus enters a frame and goes when it leaves', async () => {
+  const a = await connectedState(ctx);
+  const course = (await a.course()).id;
+  const src = Object.fromEntries((await a.sources()).map((s: any) => [`${s.kind}:${s.title}`, s.id]));
+  const problems: string[] = [];
+  const notes: Record<string, unknown> = {};
+  const { page, context } = await open(b, a, { hash: `#/course/${course}/${src['assignment:Homework 1']}` });
+  const frameState = (sel: string) => page.locator(sel).evaluate((el) => ({ cls: el.classList.contains('frame-focused'), outline: getComputedStyle(el).outlineStyle + ' ' + getComputedStyle(el).outlineWidth, active: document.activeElement === el }));
+  await page.locator('iframe.html-frame').waitFor();
+  await land(page);
+  await tabUntil(page, (s) => s.tag === 'iframe', { max: 10 });
+  await page.waitForTimeout(150);
+  const inHtml = await frameState('iframe.html-frame');
+  await page.screenshot({ path: resolve(SHOTS, 'focus-canvas-html-frame.png') });
+  // Forwards out of the frame, with Tab (the frame holds a link, so it may take more than one).
+  let outBy = 0;
+  for (; outBy < 6 && (await frameState('iframe.html-frame')).active; outBy++) await page.keyboard.press('Tab');
+  await page.waitForTimeout(150);
+  const afterTabOut = await frameState('iframe.html-frame');
+  const landedOn = await where(page);
+  // In again backwards, out again backwards.
+  for (let n = 0; n < 6 && !(await frameState('iframe.html-frame')).active; n++) await page.keyboard.press('Shift+Tab');
+  await page.waitForTimeout(150);
+  const inAgain = await frameState('iframe.html-frame');
+  for (let n = 0; n < 6 && (await frameState('iframe.html-frame')).active; n++) await page.keyboard.press('Shift+Tab');
+  await page.waitForTimeout(150);
+  const afterShiftOut = await frameState('iframe.html-frame');
+  notes['Canvas HTML frame'] = { inHtml, tabsToLeave: outBy, landedOn, afterTabOut, inAgain, afterShiftOut };
+  if (!inHtml.active || !inHtml.cls || !/solid 2px/.test(inHtml.outline)) problems.push(`Canvas HTML frame with focus inside: ${JSON.stringify(inHtml)}`);
+  if (afterTabOut.cls || afterTabOut.active) problems.push(`Canvas HTML frame after Tab out (focus on ${landedOn}): ${JSON.stringify(afterTabOut)}`);
+  if (!inAgain.cls) problems.push(`Canvas HTML frame entered a second time (Shift+Tab): ${JSON.stringify(inAgain)}`);
+  if (afterShiftOut.cls) problems.push(`Canvas HTML frame after Shift+Tab out: outline still on ${JSON.stringify(afterShiftOut)}`);
+
+  // The PDF.
+  await go(page, `#/course/${course}/${src['file:Project Guidelines.pdf']}`);
+  await page.locator('iframe.pdf').waitFor();
+  await page.waitForTimeout(1500);
+  notes['PDF: link above the frame'] = await page.locator('.detail a[target=_blank]', { hasText: /^Open Project Guidelines\.pdf in a new tab$/ }).count();
+  if (!notes['PDF: link above the frame']) problems.push('no "Open Project Guidelines.pdf in a new tab" link');
+  await page.evaluate(() => (document.querySelector('.detail h1') as HTMLElement).focus());
+  let presses = 0;
+  let sawIn: unknown = null;
+  let leftAfter = -1;
+  for (; presses < 40; presses++) {
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(40);
+    const st = await frameState('iframe.pdf');
+    if (st.active && !sawIn) {
+      sawIn = st;
+      await page.screenshot({ path: resolve(SHOTS, 'focus-pdf-frame.png') });
+    }
+    if (sawIn && !st.active) {
+      leftAfter = presses;
+      break;
+    }
+  }
+  await page.waitForTimeout(150);
+  const pdfAfter = await frameState('iframe.pdf');
+  notes['PDF frame'] = { sawIn, tabPressesUntilOut: leftAfter, landedOn: await where(page), after: pdfAfter };
+  if (!sawIn || !(sawIn as any).cls) problems.push(`PDF frame with focus inside: ${JSON.stringify(sawIn)}`);
+  if (leftAfter < 0) problems.push('40 Tab presses did not get out of the PDF frame');
+  else if (pdfAfter.cls) problems.push(`PDF frame after focus left it (now on ${await where(page)}): the outline is still drawn ${JSON.stringify(pdfAfter)}`);
+  // Leaving by going to another item while focus is in the frame.
+  rec('frame focus', notes);
+  await context.close();
+  assert.deepEqual(problems, []);
+});
+
+test('TC-INT-06 the live region is emptied about 8 seconds after a message', async () => {
+  const a = await connectedState(ctx);
+  const { page, context } = await open(b, a, { clipboard: true });
+  await page.locator('section.feed').waitFor();
+  const region = page.locator('.app > [role=status][aria-live]');
+  await page.getByRole('button', { name: 'Copy link' }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  const at0 = (await region.textContent())?.trim();
+  await page.waitForTimeout(6500);
+  const at7 = (await region.textContent())?.trim();
+  await page.waitForTimeout(2500);
+  const at9 = (await region.textContent())?.replace(/\u00a0/g, '').trim();
+  rec('live region over time', { at0, at7, at9 });
+  await context.close();
+  assert.deepEqual([at0, at7, at9], ['Calendar link copied.', 'Calendar link copied.', '']);
 });

@@ -216,17 +216,17 @@ test('TC-CAL-07 [stand-in] done and past items are struck through, late and miss
   assert.deepEqual(soft, []);
 });
 
-test('TC-CAL-07 at 360 px wide the state words are still shown in Month (not style alone)', async () => {
+test('TC-CAL-07 at 360 px wide: no Month is offered, and the list carries the state words', async () => {
   const a = await standardState(ctx);
   const { page, context } = await open(b, a, { width: 360, height: 800 });
-  await monthMode(page); // Dates opens in List at this width
-  const ev2 = await pill(page, ctx.date(-3), EV.hw2);
-  const ev4 = await pill(page, ctx.date(-2), EV.hw4);
-  const visible = { missing: await ev2.locator('.pill-state').isVisible(), late: await ev4.locator('.pill-state').isVisible(), titleWidthPx: Math.round((await ev2.locator('.pill-title').boundingBox())?.width ?? 0), titleShown: await ev2.locator('.pill-title').evaluate((el) => el.scrollWidth <= el.clientWidth), missingWordFits: await ev2.locator('.pill-state').evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= el.closest('.day-cell')!.getBoundingClientRect().right) };
-  record('functional', 'TC-CAL-07 at 360', visible);
-  await page.locator('.grid').screenshot({ path: (await import('node:path')).resolve((await import('./harness.ts')).SHOTS, 'month-grid-360.png') });
+  await page.locator('.event-row').first().waitFor();
+  const seen = { monthListVisible: await page.locator('.seg').isVisible(), grid: await page.locator('.grid').count() };
+  const rows = await listRows(page);
+  record('functional', 'TC-CAL-07 at 360', { ...seen, rows: rows.map((r) => `${r.title}: ${r.meta.join(', ')}${r.struck ? ' (struck)' : ''}`) });
   await context.close();
-  assert.ok(visible.missing && visible.late && visible.missingWordFits, `at 360 px the words "Missing" and "Late" must be shown whole inside their day: ${JSON.stringify(visible)}`);
+  assert.deepEqual(seen, { monthListVisible: false, grid: 0 }, 'below 680 px Dates is the list only');
+  assert.ok(row(rows, EV.hw2).meta.includes('Missing') && row(rows, EV.hw4).meta.includes('Late') && row(rows, EV.hw3).meta.includes('Graded'), 'the words are in the list');
+  assert.ok(row(rows, EV.hw3).struck && row(rows, EV.diagnostic).struck, 'done and past are struck through');
 });
 
 test('TC-CAL-08 [stand-in] graded items are outlined in blue and carry "Graded"; the score is not shown', async () => {

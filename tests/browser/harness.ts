@@ -286,7 +286,8 @@ export async function stop(page: Page): Promise<Stop | null> {
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
     if (r.width === 0 || r.height === 0) obscured = 'has no size (hidden)';
-    else if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) obscured = `outside the window (${Math.round(cx)},${Math.round(cy)})`;
+    else if (r.bottom <= 0 || r.right <= 0 || r.left >= innerWidth || r.top >= innerHeight) obscured = `outside the window (${Math.round(cx)},${Math.round(cy)})`;
+    else if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) obscured = null; // a tall box (a PDF frame) partly in view: its centre is below the fold, which is fine
     else {
       const top = document.elementFromPoint(cx, cy);
       if (top && top !== el && !el.contains(top) && !top.contains(el)) obscured = `covered by ${top.tagName.toLowerCase()}.${String(top.className).trim().split(/\s+/).join('.')}`;
