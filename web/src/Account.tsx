@@ -36,6 +36,9 @@ export function SignIn({ message }: { message: string | null }) {
           <button type="submit">Sign in as this address</button>
         </form>
       )}
+      <p className="signin-help">
+        <a href="#/help/signin">Help</a>
+      </p>
       {config && !config.google && !config.dev && (
         <p className="notice">Sign-in isn't set up yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to the server's environment and restart it.</p>
       )}

@@ -139,9 +139,11 @@ if (SYNC_EVERY_MS > 0) {
 
 // ---- Account
 
+const INTRO_SCREENS = ['dates', 'review', 'changes', 'course', 'settings'];
+
 async function me(user: User) {
   const [u] = await sql`
-    SELECT canvas_token_enc IS NOT NULL AS canvas_connected, canvas_error, llm_key_enc IS NOT NULL AS has_llm_key,
+    SELECT canvas_token_enc IS NOT NULL AS canvas_connected, canvas_error, llm_key_enc IS NOT NULL AS has_llm_key, intro_seen,
            (SELECT count(*)::int FROM sessions WHERE user_id = ${user.id}) AS sessions
     FROM users WHERE id = ${user.id}`;
   return { email: user.email, name: user.name, is_admin: user.is_admin, canvas_host: new URL(CANVAS_BASE_URL).host, ...u };
@@ -424,6 +426,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     }
     if (p === '/api/llm-key/remove') {
       await sql`UPDATE users SET llm_key_enc = NULL WHERE id = ${uid}`;
+      return json(res, await me(user));
+    }
+    if (p === '/api/intro') {
+      // The walkthrough for one screen (or all of them) has been finished or skipped.
+      const screen = (await readJson(req)).screen;
+      const seen = screen === 'all' ? [...INTRO_SCREENS] : INTRO_SCREENS.includes(screen) ? [screen] : null;
+      if (!seen) throw new HttpError(400, `screen must be one of ${INTRO_SCREENS.join(', ')} or all`);
+      await sql`UPDATE users SET intro_seen = ARRAY(SELECT DISTINCT unnest(intro_seen || ${seen}::text[])) WHERE id = ${uid}`;
       return json(res, await me(user));
     }
     if (p === '/api/sync') {

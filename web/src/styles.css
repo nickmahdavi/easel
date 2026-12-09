@@ -197,6 +197,22 @@ a.pill:hover, .pill[aria-current] { background: color-mix(in srgb, var(--pigment
 .admin th, .admin td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); }
 .admin th { font-weight: 500; color: var(--muted); }
 
+/* ---- Help and the first-use walkthrough */
+.help { max-width: 760px; padding-bottom: 64px; }
+.help-page { background: var(--panel); min-height: 100%; }
+.help-page .help { margin: 0 auto; }
+.help-topics { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.help > section { padding: 22px 20px 0; display: grid; gap: 10px; scroll-margin-top: 8px; }
+.help > section:focus { outline: none; }
+.help h2 { font: 700 21px var(--display); letter-spacing: -0.01em; }
+.help p { max-width: 68ch; }
+.signin-help { font-size: 15px; }
+.intro { margin: 16px 20px 4px; padding: 14px 16px; border: 2px solid var(--ink); border-radius: 6px; background: var(--panel); display: grid; gap: 6px; max-width: 640px; }
+.intro-count { font-size: 13px; color: var(--muted); }
+.intro h2 { font: 700 18px var(--display); }
+.intro .actions { align-items: center; padding-top: 6px; }
+.intro .actions a { margin-left: auto; font-size: 14px; }
+
 /* ---- Narrow screens: one pane at a time */
 @media (max-width: 960px) {
   .app, .app.wide-list { display: block; height: auto; }

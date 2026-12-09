@@ -4,18 +4,20 @@ import { api, KIND_LABEL, KIND_ORDER, SignedOut, type Change, type Course, type 
 import { DatesPane, ReviewPane } from './Dates.tsx';
 import { Detail } from './Detail.tsx';
 import { EventDetail } from './EventDetail.tsx';
+import { Help, helpHref, Intro, type Screen } from './Help.tsx';
 import { fileTypeLabel, fmtAgo, fmtDate, fmtDay, fmtSize } from './util.ts';
 
 // One pigment per course, used everywhere that course appears.
 const PIGMENTS = ['#1f4fbf', '#17795b', '#b4233c', '#a8730a', '#6a3fa3', '#0f7c8f'];
 
 // `sourceId` is the selected item: an event in the dates and review views, a Canvas item elsewhere.
-type Route = { view: 'dates' | 'review' | 'changes' | 'course' | 'settings' | 'signin'; message?: string; courseId: number | null; sourceId: number | null };
+type Route = { view: 'dates' | 'review' | 'changes' | 'course' | 'settings' | 'signin' | 'help'; message?: string; section?: string; courseId: number | null; sourceId: number | null };
 
 function readRoute(): Route {
   const [, view, a, b] = location.hash.split('/');
   if (view === 'course') return { view: 'course', courseId: Number(a) || null, sourceId: Number(b) || null };
   if (view === 'settings') return { view, courseId: null, sourceId: null };
+  if (view === 'help') return { view, courseId: null, sourceId: null, section: a };
   if (view === 'signin') return { view, courseId: null, sourceId: null, message: a ? decodeURIComponent(a) : undefined };
   if (view === 'changes' || view === 'review') return { view, courseId: null, sourceId: Number(a) || null };
   return { view: 'dates', courseId: null, sourceId: Number(a) || null };
@@ -73,12 +75,18 @@ export function App() {
   const active = (courses ?? []).filter((c) => c.enabled);
   const course = active.find((c) => c.id === route.courseId) ?? null;
 
+  // Help can be read without signing in.
+  if (signedOut && route.view === 'help') return <main className="help-page"><Help section={route.section ?? null} signedOut /></main>;
   if (signedOut) return <SignIn message={route.view === 'signin' ? (route.message ?? null) : null} />;
   // A new account has nothing to show until Canvas is connected, so it starts in Settings.
   const view = me && !me.canvas_connected && !courses?.length ? 'settings' : route.view === 'signin' ? 'dates' : route.view;
 
+  const onePane = view === 'settings' || view === 'help';
+  // The walkthrough for this screen, until the account has finished or skipped it.
+  const introFor: Screen | null = me && courses && !error && view !== 'help' && !(view === 'course' && !course) && !me.intro_seen.includes(view) ? view : null;
+
   return (
-    <div className={`app ${route.sourceId && view !== 'settings' ? 'has-detail' : ''} ${view === 'dates' ? 'wide-list' : ''} ${view === 'settings' ? 'one-pane' : ''}`}>
+    <div className={`app ${route.sourceId && !onePane ? 'has-detail' : ''} ${view === 'dates' ? 'wide-list' : ''} ${onePane ? 'one-pane' : ''}`}>
       <nav className="rail" aria-label="Courses">
         <a className="brand" href="#/dates">
           Easel
@@ -115,14 +123,21 @@ export function App() {
             <span className="count">{me.email.split('@')[0]}</span>
           </a>
         )}
+        {/* Goes to the part of Help about the screen you are on. */}
+        <a className="rail-link" href={helpHref(view)} aria-current={view === 'help' ? 'page' : undefined}>
+          <span>Help</span>
+        </a>
       </nav>
 
       <main className="list-pane">
+        {introFor && <Intro key={introFor} screen={introFor} onDone={() => api.introSeen(introFor).then(setMe)} />}
         {error ? (
           <div className="empty">
             <h2>Can't reach the Easel server</h2>
             <p>{error}. Start it with <code>npm run dev</code> and reload.</p>
           </div>
+        ) : view === 'help' ? (
+          <Help section={route.section ?? null} signedOut={false} />
         ) : !courses ? null : view === 'settings' && me ? (
           <Settings me={me} courses={courses} onMe={(m) => (setMe(m), setVersion((v) => v + 1))} onCourses={(c) => (setCourses(c), setVersion((v) => v + 1))} />
         ) : route.view === 'course' && course ? (

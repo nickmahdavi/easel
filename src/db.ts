@@ -212,6 +212,7 @@ ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS output_tokens integer;
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS user_id integer;      -- whose sync paid for it (not a foreign key: kept when the account goes, if others still use the row)
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS own_key boolean;      -- paid with the user's own API key rather than the host's
 ALTER TABLE events ADD COLUMN IF NOT EXISTS canvas_dated boolean NOT NULL DEFAULT false; -- the shown date is the one set in Canvas
+ALTER TABLE users ADD COLUMN IF NOT EXISTS intro_seen text[] NOT NULL DEFAULT '{}';     -- screens whose first-use walkthrough this account has finished or skipped
 
 -- An event as shown to the user: their edits applied over what the sources say.
 -- Events Easel is unsure about stay off the calendar until confirmed: low confidence, or

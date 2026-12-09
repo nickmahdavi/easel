@@ -96,7 +96,7 @@ export const TYPE_LABEL: Record<EventType, string> = {
 };
 
 export type AuthConfig = { google: boolean; dev: boolean; domain: string };
-export type Me = { email: string; name: string | null; is_admin: boolean; canvas_host: string; canvas_connected: boolean; canvas_error: string | null; has_llm_key: boolean; sessions: number };
+export type Me = { email: string; name: string | null; is_admin: boolean; canvas_host: string; canvas_connected: boolean; canvas_error: string | null; has_llm_key: boolean; sessions: number; intro_seen: string[] };
 export type AdminOverview = {
   model_calls: number;
   host_input_tokens: number;
@@ -122,6 +122,7 @@ export const api = {
   devLogin: (email: string) => post<{ ok: true }>('/auth/dev', { email }),
   logout: (everywhere: boolean) => post<{ ok: true }>(everywhere ? '/auth/logout-all' : '/auth/logout'),
   me: () => get<Me>('/api/me'),
+  introSeen: (screen: string) => post<Me>('/api/intro', { screen }),
   deleteAccount: () => post<{ ok: true }>('/api/account/delete'),
   connectCanvas: (token: string) => post<Me>('/api/canvas', { token }),
   removeCanvas: () => post<Me>('/api/canvas/remove'),
