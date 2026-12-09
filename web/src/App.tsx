@@ -192,7 +192,7 @@ function SyncControl({ status, onStart }: { status: SyncStatus | null; onStart: 
       </p>
       {!status.running && status.unread > 0 && !status.autoExtract && (
         <p>
-          {status.unread} changed {status.unread === 1 ? 'document hasn’t' : 'documents haven’t'} been read for dates. Run <code>npm run extract</code>; it uses API credits.
+          {status.unread} changed {status.unread === 1 ? 'document hasn’t' : 'documents haven’t'} been read for dates yet.
         </p>
       )}
     </div>
