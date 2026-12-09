@@ -17,9 +17,10 @@ const SHOT_AT = new Set([360, 1280]);
 async function measure(page: Page, name: string, width: number, shot: boolean): Promise<string[]> {
   const o = await overflow(page);
   record('layout', `${name}@${width}`, o);
-  if ((shot && SHOT_AT.has(width)) || (width === 1024 && name === 'dates-month')) await page.screenshot({ path: resolve(SHOTS, `${name}-${width}.png`), fullPage: true });
+  if ((shot && SHOT_AT.has(width)) || (width === 1024 && /^(dates-month|month-with-date-open)$/.test(name)) || (width === 768 && name === 'month-with-date-open')) await page.screenshot({ path: resolve(SHOTS, `${name}-${width}.png`), fullPage: true });
   const problems: string[] = [];
   if (o.sideways) problems.push(`${name} at ${width}: the page scrolls sideways (content ${o.scrollWidth}px in a ${o.clientWidth}px window); sticking out: ${o.offenders.join('; ') || '(not identified)'}`);
+  if (o.broken.length) problems.push(`${name} at ${width}: month items broken inside a word (tallest item ${o.tallestItem}px, tallest day ${o.tallestDay}px): ${o.broken.slice(0, 4).join('; ')}${o.broken.length > 4 ? `; and ${o.broken.length - 4} more` : ''}`);
   if (o.inner.length) problems.push(`${name} at ${width}: a box inside the page scrolls sideways or cuts its content off: ${o.inner.join('; ')}`);
   return problems;
 }
@@ -90,30 +91,35 @@ test('TC-INT-07 Settings with the administrator table fits from 360 to 1920', as
   assert.deepEqual(problems, []);
 });
 
-test('TC-INT-07 step 2 [stand-in] at 360 the Month view shortens titles without overflowing, and each item can be selected', async () => {
+test('TC-INT-07 step 2 [stand-in] at 360 the Month view (reached with "Month"; Dates opens in List there) keeps items inside their days, readable and selectable', async () => {
   const a = await standardState(b.ctx);
   const { page, context } = await open(b, a, { width: 360, height: 800 });
+  const opensIn = await page.locator('.seg button[aria-pressed=true]').innerText();
+  await page.getByRole('button', { name: /^Month$/ }).click();
+  await page.locator('.grid').waitFor();
+  const o = await overflow(page);
   const pills = await page.evaluate(() =>
     [...document.querySelectorAll('a.pill')].map((el) => {
       const r = el.getBoundingClientRect();
       const t = el.querySelector('.pill-title') as HTMLElement;
-      // How much of the title can be read: Range rects of the text clipped to the box.
-      return { title: t.textContent, width: Math.round(r.width), height: Math.round(r.height), textRoom: t.clientWidth, textNeeds: t.scrollWidth, insideCell: r.right <= el.parentElement!.getBoundingClientRect().right + 1, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      const lines = Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight));
+      return { title: t.textContent, width: Math.round(r.width), height: Math.round(r.height), lines, insideCell: r.right <= el.parentElement!.getBoundingClientRect().right + 1 && r.left >= el.parentElement!.getBoundingClientRect().left - 1, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
     }),
   );
-  record('layout', 'month-pills@360', pills);
+  record('layout', 'month-pills@360', { opensIn, pills, broken: o.broken, tallestItem: o.tallestItem, tallestDay: o.tallestDay });
+  await page.screenshot({ path: resolve(SHOTS, 'dates-month-360-after-pressing-month.png'), fullPage: true });
   const problems: string[] = [];
+  if (opensIn !== 'List') problems.push(`Dates opens in ${opensIn} at 360, not List`);
   for (const [n, p] of pills.entries()) {
     if (!p.insideCell) problems.push(`"${p.title}" overflows its day`);
     // WCAG 2.2 AA 2.5.8 Target Size (Minimum): 24 by 24 CSS px, or else no other target within 24 px of its centre.
     const crowded = pills.some((q, m) => m !== n && Math.hypot(q.cx - p.cx, q.cy - p.cy) < 24);
     if ((p.width < 24 || p.height < 24) && crowded) problems.push(`"${p.title}" is a ${p.width}x${p.height}px target with another target within 24px of its centre (WCAG 2.5.8)`);
-    // Roughly 7px per character at 12.5px: fewer than four characters of the title can be read.
-    if (p.textRoom < 28) problems.push(`"${p.title}" has ${p.textRoom}px for its title, which needs ${p.textNeeds}px: about ${Math.floor(p.textRoom / 7)} characters are readable`);
+    if (p.width < 24 || p.height < 24) problems.push(`"${p.title}" is a ${p.width}x${p.height}px target`);
   }
+  if (o.broken.length) problems.push(`titles are broken inside words, up to ${Math.max(...pills.map((p) => p.lines))} lines each (tallest item ${o.tallestItem}px, tallest day ${o.tallestDay}px): ${o.broken.slice(0, 3).join('; ')}`);
   // Each can still be selected.
-  const first = page.locator('a.pill').first();
-  await first.click();
+  await page.locator('a.pill').first().click();
   await settle(page);
   assert.match(await page.evaluate(() => location.hash), /^#\/dates\/\d+$/, 'an item in the month can be selected at 360');
   await context.close();

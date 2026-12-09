@@ -27,18 +27,21 @@ export async function ids(api: Api): Promise<Ids> {
 
 export type Screen = { name: string; hash: string; then?: (page: Page) => Promise<void>; main?: boolean };
 
-const tab = (name: string | RegExp) => async (page: Page) => {
-  await page.getByRole('tab', { name }).click();
+/** Press one of the toggle buttons: Month / List on Dates, or a kind filter on a course screen. */
+const toggle = (name: string | RegExp) => async (page: Page) => {
+  await page.getByRole('button', { name }).first().click();
   await page.waitForTimeout(100);
 };
+const tab = toggle;
 
 /** Every screen of the standard state (section 6.1 of the test document). `main` marks the ones photographed. */
 export function standardScreens(i: Ids): Screen[] {
   const item = (key: string) => `#/course/${i.course}/${i.src[key]}`;
   return [
-    { name: 'dates-month', hash: '#/dates', main: true },
-    { name: 'dates-list', hash: '#/dates', then: tab('List'), main: true },
+    { name: 'dates-month', hash: '#/dates', then: toggle(/^Month$/), main: true }, // Dates opens in List at 600 px or less
+    { name: 'dates-list', hash: '#/dates', then: toggle(/^List$/), main: true },
     { name: 'event-canvas-dated', hash: `#/dates/${i.ev.hw1}`, main: true },
+    { name: 'month-with-date-open', hash: `#/dates/${i.ev.hw1}`, then: async (page) => { if (await page.getByRole('button', { name: /^Month$/ }).isVisible()) await toggle(/^Month$/)(page); }, main: true },
     { name: 'event-unconfirmed', hash: `#/review/${i.ev.final}`, main: true },
     {
       name: 'event-edit-form',
@@ -78,6 +81,7 @@ export function standardScreens(i: Ids): Screen[] {
  *  - Homework 4's due date moves a day (bold, "Date changed")
  *  - Homework 2's description is edited (history with a word diff)
  *  - the Welcome announcement is deleted (shown as removed)
+ *  - Quiz 1 is rejected by the student
  */
 export async function teacherChanges(ctx: Ctx, api: Api) {
   ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Homework note', message: `<p>Homework 1 is due ${ctx.plain(6)}.</p>` } });
@@ -85,6 +89,8 @@ export async function teacherChanges(ctx: Ctx, api: Api) {
   ctx.mock.control({ op: 'update', kind: 'assignment', id: 2002, fields: { description: '<p>Problems 1 to 4, and problem 6.</p>' } });
   ctx.mock.control({ op: 'delete', kind: 'announcement', id: 3002 });
   await checkWithStandIn(ctx, api, { 'Homework note': [{ title: 'Homework 1', date: ctx.date(6) }] });
+  // And the student removes one date, so the "Removed by you" state of the detail pane exists.
+  await api.post(`/api/events/${one(await api.events(), EV.quiz1).id}`, { status: 'rejected' });
 }
 
 export function changedScreens(i: Ids): Screen[] {
@@ -93,11 +99,12 @@ export function changedScreens(i: Ids): Screen[] {
     { name: 'changes-listed', hash: '#/changes', main: true },
     { name: 'changes-item-edited', hash: item('assignment:Homework 2'), main: true },
     { name: 'changes-item-removed', hash: item('announcement:Welcome') },
-    { name: 'dates-month-after-change', hash: '#/dates', main: true },
-    { name: 'dates-list-after-change', hash: '#/dates', then: tab('List') },
+    { name: 'dates-month-after-change', hash: '#/dates', then: toggle(/^Month$/), main: true },
+    { name: 'dates-list-after-change', hash: '#/dates', then: toggle(/^List$/) },
     { name: 'review-with-conflict', hash: '#/review', main: true },
     { name: 'event-sources-disagree', hash: `#/review/${i.ev.hw1}`, main: true },
     { name: 'event-date-changed', hash: `#/dates/${i.ev.hw4}` },
+    { name: 'event-removed-by-you', hash: `#/dates/${i.ev.quiz1}` },
   ];
 }
 

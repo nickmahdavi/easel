@@ -141,7 +141,7 @@ export function record(file: string, key: string, value: unknown) {
 }
 
 /** Document wider than the window, and which elements stick out past the right edge. */
-export async function overflow(page: Page): Promise<{ scrollWidth: number; clientWidth: number; sideways: boolean; offenders: string[]; inner: string[]; truncated: string[] }> {
+export async function overflow(page: Page): Promise<{ scrollWidth: number; clientWidth: number; sideways: boolean; offenders: string[]; inner: string[]; truncated: string[]; broken: string[]; tallestItem: number; tallestDay: number }> {
   return page.evaluate(() => {
     const de = document.documentElement;
     const vw = de.clientWidth;
@@ -171,12 +171,30 @@ export async function overflow(page: Page): Promise<{ scrollWidth: number; clien
       const h = el as HTMLElement;
       if (h.clientWidth === 0 || h.scrollWidth <= h.clientWidth + 1) continue;
       const o = getComputedStyle(h).overflowX;
-      if (o === 'visible' || h.tagName === 'INPUT' || h.tagName === 'IFRAME') continue;
+      if (o === 'visible' || h.tagName === 'INPUT' || h.tagName === 'IFRAME' || h.classList.contains('sr-only')) continue; // .sr-only is clipped on purpose
       if (h.classList.contains('pill-title')) {
         if (h.closest('a')) truncated.push(`${(h.textContent ?? '').trim()} (${h.clientWidth}px of ${h.scrollWidth}px)`);
       } else if (inner.length < 8) inner.push(`${describe(h)} overflow-x:${o} [content ${h.scrollWidth}px in ${h.clientWidth}px]`);
     }
-    return { scrollWidth: de.scrollWidth, clientWidth: vw, sideways: de.scrollWidth > vw, offenders, inner, truncated };
+    // Month items wrap their titles now. Which titles are broken inside a word, and how tall do items and days get?
+    const broken: string[] = [];
+    let tallestItem = 0;
+    let tallestDay = 0;
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;left:0;top:0';
+    document.body.append(probe);
+    for (const t of document.querySelectorAll<HTMLElement>('a.pill .pill-title, a.pill .pill-state')) {
+      if (t.clientWidth === 0) continue; // the list is hidden (narrow layout with a detail open)
+      const cs = getComputedStyle(t);
+      probe.style.font = cs.font;
+      const widest = Math.max(...(t.textContent ?? '').split(/\s+/).map((w) => ((probe.textContent = w), probe.getBoundingClientRect().width)));
+      const lines = Math.round(t.getBoundingClientRect().height / parseFloat(cs.lineHeight));
+      if (widest > t.clientWidth + 0.5) broken.push(`"${t.textContent}" (${Math.round(t.clientWidth)}px wide, longest word needs ${Math.round(widest)}px, ${lines} lines)`);
+      tallestItem = Math.max(tallestItem, Math.round(t.closest('a')!.getBoundingClientRect().height));
+    }
+    probe.remove();
+    for (const c of document.querySelectorAll('.day-cell')) tallestDay = Math.max(tallestDay, Math.round(c.getBoundingClientRect().height));
+    return { scrollWidth: de.scrollWidth, clientWidth: vw, sideways: de.scrollWidth > vw, offenders, inner, truncated, broken, tallestItem, tallestDay };
   });
 }
 
@@ -208,6 +226,8 @@ export async function tabTo(page: Page, match: (f: Awaited<ReturnType<typeof foc
 export type Stop = {
   tag: string;
   role: string | null;
+  /** aria-pressed, for the toggle buttons (Month/List, kind filters). */
+  pressed: string | null;
   name: string;
   pane: string | null;
   inIntro: boolean;
@@ -276,6 +296,7 @@ export async function stop(page: Page): Promise<Stop | null> {
     return {
       tag: el.tagName.toLowerCase() + ((el as HTMLInputElement).type && el.tagName === 'INPUT' ? `[${(el as HTMLInputElement).type}]` : ''),
       role: el.getAttribute('role'),
+      pressed: el.getAttribute('aria-pressed'),
       name: name.trim().replace(/\s+/g, ' ').slice(0, 70),
       pane,
       inIntro: Boolean(el.closest('[data-intro]')),
@@ -303,10 +324,16 @@ export async function tabWalk(page: Page, max = 200): Promise<Stop[]> {
     document.body.removeAttribute('tabindex');
   });
   const stops: Stop[] = [];
+  let blanks = 0;
   for (let i = 0; i < max; i++) {
     await page.keyboard.press('Tab');
     const s = await stop(page);
-    if (!s) break; // left the page (browser chrome)
+    if (!s) {
+      // Either focus left the page (browser chrome) or it is inside a frame that reports nothing (Chrome's PDF viewer). Allow a few.
+      if (++blanks > 20) break;
+      continue;
+    }
+    blanks = 0;
     if (stops.length && s.name === stops[0].name && s.tag === stops[0].tag && s.pane === stops[0].pane) break;
     stops.push(s);
   }
@@ -336,4 +363,42 @@ export async function unreachable(page: Page, reached: Stop[]): Promise<string[]
   );
   const names = new Set(reached.map((s) => s.name));
   return all.filter((n) => !names.has(n));
+}
+
+// ---- The live region (what a screen reader is told without focus moving)
+
+/** Start recording every change to the app's one polite live region (`.app > [role=status]`). False if there is none. */
+export async function watchLive(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const w = window as any;
+    w.__live = [];
+    w.__liveObs?.disconnect();
+    const el = document.querySelector('.app > [role=status][aria-live]');
+    if (!el) return false;
+    w.__liveObs = new MutationObserver(() => w.__live.push(el.textContent ?? ''));
+    w.__liveObs.observe(el, { childList: true, characterData: true, subtree: true });
+    return true;
+  });
+}
+/** Everything put in the live region since watchLive (or the last call with `clear`), in order. A repeat shows as a second entry. */
+export async function said(page: Page, clear = true): Promise<string[]> {
+  return page.evaluate((c) => {
+    const w = window as any;
+    const out = ((w.__live ?? []) as string[]).map((t) => t.replace(/\u00a0/g, '').trim()).filter(Boolean);
+    if (c) w.__live = [];
+    return out;
+  }, clear);
+}
+/** The accessible name Chrome computes for an element (its text alternative, as a screen reader gets it). */
+export async function accName(page: Page, selector: string): Promise<string[]> {
+  const client = await page.context().newCDPSession(page);
+  const { root } = await client.send('DOM.getDocument', { depth: 0 });
+  const { nodeIds } = await client.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector });
+  const names: string[] = [];
+  for (const nodeId of nodeIds) {
+    const { nodes } = await client.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    names.push(String(nodes[0]?.name?.value ?? ''));
+  }
+  await client.detach();
+  return names;
 }

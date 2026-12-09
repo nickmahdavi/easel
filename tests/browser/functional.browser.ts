@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Locator, Page } from 'playwright-core';
 import { BASE, connectedState, EV, one, standardState, type Browser as Api } from '../helpers.ts';
-import { browserSuite, go, open, record, settle } from './harness.ts';
+import { accName, browserSuite, go, open, record, said, settle, watchLive } from './harness.ts';
 import { ids } from './screens.ts';
 
 const b = browserSuite();
 const ctx = b.ctx;
 
-const RED = 'rgb(180, 35, 60)'; // #b4233c
+const RED = 'rgb(161, 29, 51)'; // --red, #a11d33 (was #b4233c before the contrast fix)
 const BLUE = 'rgb(31, 79, 191)'; // --cobalt
 
 const dayLabel = (ymd: string) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${ymd}T12:00:00Z`));
@@ -28,12 +28,12 @@ async function showMonth(page: Page, ymd: string) {
     const now = await page.locator('.month-nav h2').innerText();
     if (now === monthLabel(ymd)) return;
     const shown = new Date(`${now} 1 12:00 UTC`).toISOString().slice(0, 10);
-    await page.getByRole('button', { name: monthsBetween(shown, ymd) > 0 ? 'Next month' : 'Previous month' }).click();
+    await page.getByRole('button', { name: monthsBetween(shown, ymd) > 0 ? 'Later' : 'Earlier', exact: true }).click();
   }
   throw new Error(`could not reach ${monthLabel(ymd)}`);
 }
 /** The month-grid cell for a day (the month must be showing). */
-const cell = (page: Page, ymd: string) => page.locator('[role=gridcell]:not(.outside)').filter({ has: page.locator(`.day-num[aria-label="${dayLabel(ymd)}"]`) });
+const cell = (page: Page, ymd: string) => page.locator('.day-cell:not(.outside)').filter({ has: page.locator('.day-num .sr-only', { hasText: new RegExp(`^${dayLabel(ymd)}(, today)?$`) }) });
 /** The month-grid item with this title on this day. */
 async function pill(page: Page, ymd: string, title: RegExp): Promise<Locator> {
   await showMonth(page, ymd);
@@ -53,12 +53,12 @@ const outline = async (l: Locator) => {
 };
 
 async function listMode(page: Page) {
-  await page.getByRole('tab', { name: 'List' }).click();
+  await page.getByRole('button', { name: 'List', exact: true }).click();
   await page.locator('.event-row').first().waitFor();
 }
 async function monthMode(page: Page) {
-  await page.getByRole('tab', { name: 'Month' }).click();
-  await page.locator('[role=grid]').waitFor();
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await page.locator('.grid').waitFor();
 }
 /** The list as data: [{ day heading, title, meta words, struck, bold }]. */
 async function listRows(page: Page) {
@@ -92,11 +92,12 @@ test('TC-CAL-06 [stand-in] the month grid shows every dated item on its day; Ear
 
   // Step 1
   assert.equal(await page.getByRole('heading', { level: 1 }).first().innerText(), 'Dates', 'step 1: Easel opens on Dates');
-  assert.equal(await page.getByRole('tab', { name: 'Month' }).getAttribute('aria-selected'), 'true', 'step 1: Month view');
+  assert.equal(await page.getByRole('button', { name: 'Month', exact: true }).getAttribute('aria-pressed'), 'true', 'step 1: Month view');
   assert.equal(await page.locator('.month-nav h2').innerText(), monthLabel(today), 'step 1: the current month');
-  const marked = page.locator('.day-cell.today .day-num');
-  assert.equal(await marked.count(), 1, 'step 1: one day is marked as today');
-  assert.equal(await marked.getAttribute('aria-label'), dayLabel(today), 'step 1: and it is today');
+  const marked = page.locator('.day-cell[aria-current=date]');
+  assert.equal(await marked.count(), 1, 'step 1: one day is marked as today (aria-current="date")');
+  assert.equal(await marked.locator('.day-num .sr-only').textContent(), `${dayLabel(today)}, today`, 'step 1: and it is today, in words');
+  assert.equal(await marked.locator('.day-num').evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(23, 26, 31)', 'step 1: and drawn as a filled circle');
 
   // Step 2 (and the "any items that fall in it" of step 3): every item on its day, in the course colour.
   const chip = await page.locator('.course-list .chip').first().evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -116,13 +117,13 @@ test('TC-CAL-06 [stand-in] the month grid shows every dated item on its day; Ear
   await showMonth(page, ctx.date(30));
   record('functional', 'TC-CAL-06 EV-7 shown in month view while unconfirmed', (await cell(page, ctx.date(30)).locator('a.pill').allInnerTexts()).join(' | '));
 
-  // Step 3. The buttons read "Earlier" and "Later" but their accessible names are "Previous month" and "Next month", so they are found by their text here.
+  // Step 3
   await showMonth(page, today);
-  await page.locator('.month-nav button', { hasText: 'Later' }).click();
+  await page.getByRole('button', { name: 'Later', exact: true }).click();
   assert.equal(await page.locator('.month-nav h2').innerText(), monthLabel(addMonths(today, 1)), 'step 3: Later shows the next month');
-  await page.locator('.month-nav button', { hasText: 'Earlier' }).click();
+  await page.getByRole('button', { name: 'Earlier', exact: true }).click();
   assert.equal(await page.locator('.month-nav h2').innerText(), monthLabel(today), 'step 3: Earlier returns');
-  for (let n = 0; n < 3; n++) await page.locator('.month-nav button', { hasText: 'Earlier' }).click();
+  for (let n = 0; n < 3; n++) await page.getByRole('button', { name: 'Earlier', exact: true }).click();
   assert.equal(await page.locator('.month-nav h2').innerText(), monthLabel(addMonths(today, -3)));
   await page.getByRole('button', { name: 'Today' }).click();
   assert.equal(await page.locator('.month-nav h2').innerText(), monthLabel(today), 'step 3: Today returns to the current month');
@@ -185,9 +186,11 @@ test('TC-CAL-07 [stand-in] done and past items are struck through, late and miss
   const ev1 = await pill(page, ctx.date(7), EV.hw1);
   check(!(await struck(ev1.locator('.pill-title'))) && (await outline(ev1)) === 'none', `step 5: EV-1 struck=${await struck(ev1.locator('.pill-title'))} outline=${await outline(ev1)}, expected neither`);
   // Not style alone: what a screen reader is given for each.
-  record('functional', 'TC-CAL-07 accessible names in Month', { ev1: await ev1.getAttribute('aria-label'), ev2: await ev2.getAttribute('aria-label'), ev3: await ev3.getAttribute('aria-label'), ev4: await ev4.getAttribute('aria-label'), ev10: await ev10.getAttribute('aria-label') });
-  check(/Missing/.test((await ev2.getAttribute('aria-label')) ?? ''), 'step 3: EV-2 accessible name lacks "Missing"');
-  check(/Late/.test((await ev4.getAttribute('aria-label')) ?? ''), 'step 4: EV-4 accessible name lacks "Late"');
+  const names = await accName(page, 'a.pill');
+  record('functional', 'TC-CAL-07 accessible names in Month (as Chrome computes them)', names);
+  check(names.some((n) => /^Homework 2\s*Missing\s*, TEST 101, 11:59 PM$/.test(n)), `step 3: no item is named "Homework 2 Missing, TEST 101, 11:59 PM": ${JSON.stringify(names)}`);
+  check(names.some((n) => /^Homework 4\s*Late\s*, TEST 101, 11:59 PM$/.test(n)), 'step 4: no item is named "Homework 4 Late, TEST 101, 11:59 PM"');
+  check(names.some((n) => /^Diagnostic exam\s*, TEST 101, all day$/.test(n)), 'an all-day item is not named "..., TEST 101, all day"');
 
   await listMode(page);
   let rows = await listRows(page);
@@ -204,6 +207,7 @@ test('TC-CAL-07 [stand-in] done and past items are struck through, late and miss
   const ev1after = await pill(page, ctx.date(7), EV.hw1);
   check(await struck(ev1after.locator('.pill-title')), 'step 7: EV-1 is not struck through in Month after submitting');
   record('functional', 'TC-CAL-07 step 7 word on the submitted item in Month', await word(ev1after));
+  check((await word(ev1after)) === 'Submitted', `step 7: the submitted item shows ${JSON.stringify(await word(ev1after))} in Month, expected the word "Submitted"`);
   await listMode(page);
   rows = await listRows(page);
   check(row(rows, EV.hw1).struck, 'step 7: EV-1 is not struck through in List after submitting');
@@ -215,12 +219,14 @@ test('TC-CAL-07 [stand-in] done and past items are struck through, late and miss
 test('TC-CAL-07 at 360 px wide the state words are still shown in Month (not style alone)', async () => {
   const a = await standardState(ctx);
   const { page, context } = await open(b, a, { width: 360, height: 800 });
+  await monthMode(page); // Dates opens in List at this width
   const ev2 = await pill(page, ctx.date(-3), EV.hw2);
   const ev4 = await pill(page, ctx.date(-2), EV.hw4);
-  const visible = { missing: await ev2.locator('.pill-state').isVisible(), late: await ev4.locator('.pill-state').isVisible(), titleWidthPx: Math.round((await ev2.locator('.pill-title').boundingBox())?.width ?? 0), titleShown: await ev2.locator('.pill-title').evaluate((el) => el.scrollWidth <= el.clientWidth) };
+  const visible = { missing: await ev2.locator('.pill-state').isVisible(), late: await ev4.locator('.pill-state').isVisible(), titleWidthPx: Math.round((await ev2.locator('.pill-title').boundingBox())?.width ?? 0), titleShown: await ev2.locator('.pill-title').evaluate((el) => el.scrollWidth <= el.clientWidth), missingWordFits: await ev2.locator('.pill-state').evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= el.closest('.day-cell')!.getBoundingClientRect().right) };
   record('functional', 'TC-CAL-07 at 360', visible);
+  await page.locator('.grid').screenshot({ path: (await import('node:path')).resolve((await import('./harness.ts')).SHOTS, 'month-grid-360.png') });
   await context.close();
-  assert.ok(visible.missing && visible.late, `the words "Missing" and "Late" are hidden in the month grid at 360 px (visible: ${JSON.stringify(visible)}); only the red outline is left for a sighted user`);
+  assert.ok(visible.missing && visible.late && visible.missingWordFits, `at 360 px the words "Missing" and "Late" must be shown whole inside their day: ${JSON.stringify(visible)}`);
 });
 
 test('TC-CAL-08 [stand-in] graded items are outlined in blue and carry "Graded"; the score is not shown', async () => {
@@ -266,7 +272,7 @@ test('TC-CAL-09 an item whose date moved is bold with "Date changed" until opene
   await reload(page);
   let hw1 = await pill(page, ctx.date(8), EV.hw1);
   check(await bold(hw1.locator('.pill-title')), 'step 2: Homework 1 is not bold in Month');
-  check(/date changed/.test((await hw1.getAttribute('aria-label')) ?? ''), `step 2: accessible name is ${await hw1.getAttribute('aria-label')}`);
+  check(/, date changed$/.test((await hw1.textContent()) ?? ''), `step 2: the item's text for a screen reader is ${await hw1.textContent()}`);
   record('functional', 'TC-CAL-09 visible text of the moved item in Month', await hw1.innerText());
   await listMode(page);
   let r = row(await listRows(page), EV.hw1);
@@ -281,7 +287,7 @@ test('TC-CAL-09 an item whose date moved is bold with "Date changed" until opene
 
   // Step 5. "Back to dates" exists only in the narrow layout; note whether it can be used here.
   const back = detail.getByRole('link', { name: 'Back to dates' });
-  record('functional', 'TC-CAL-09 step 5 "Back to dates" visible at 1280', (await back.count()) > 0 && (await back.isVisible()));
+  record('functional', 'TC-CAL-09 step 5 "Back to dates" at 1280', { present: await back.count(), onScreen: await back.evaluate((el) => el.getBoundingClientRect().left >= 0).catch(() => false) });
   await page.waitForTimeout(300);
   r = row(await listRows(page), EV.hw1);
   check(!r.bold && !r.meta.includes('Date changed'), `step 5: in List after opening: bold=${r.bold}, ${r.meta.join(', ')}`);
@@ -328,7 +334,7 @@ test('TC-CAL-09 at 360 px "Back to dates" returns to the list', async () => {
   const back = page.getByRole('link', { name: 'Back to dates' });
   assert.ok(await back.isVisible(), '"Back to dates" is shown in the narrow layout');
   await back.click();
-  await page.locator('[role=grid]').waitFor();
+  await page.locator('.event-row').first().waitFor(); // at 360 Dates is in List
   assert.equal(await page.evaluate(() => location.hash), '#/dates');
   await context.close();
 });
@@ -381,6 +387,11 @@ test('TC-CAL-10 [stand-in] times follow the browser time zone', async () => {
   record('functional', 'TC-CAL-10 detail pane in Los Angeles', { when, says, form });
   await context.close();
   eq(when, `${dayLabel(ctx.date(14))} at 7:00 AM`, 'detail pane heading in Los Angeles');
+  eq(says.split('\n')[0], `Says ${dayLabel(ctx.date(14))} at 10:00 AM (America/New_York time)`, 'evidence line in Los Angeles names the course zone');
+  // In the course's own zone no zone is named.
+  const nyPage = await open(b, a, { hash: `#/dates/${i.ev.midterm}` });
+  eq((await nyPage.page.locator('.detail-pane .evidence-says').first().innerText()).split('\n')[0], `Says ${dayLabel(ctx.date(14))} at 10:00 AM`, 'evidence line in New York');
+  await nyPage.context.close();
   // In Tokyo the day changes as well as the hour: the heading of the detail pane must agree with the list.
   const tk = await open(b, a, { timezoneId: 'Asia/Tokyo', hash: `#/dates/${i.ev.hw1}` });
   const whenTokyo = await tk.page.locator('.detail-pane .when').innerText();
@@ -412,6 +423,7 @@ test('TC-CAL-01 steps 1-4 the calendar link: shown, copied, the three "Add to" l
 
   // Steps 2 and 3
   const copy = box.getByRole('button', { name: 'Copy link' });
+  await watchLive(page);
   await copy.click();
   await box.getByRole('button', { name: 'Copied' }).waitFor({ timeout: 1000 });
   const t0 = Date.now();
@@ -419,7 +431,7 @@ test('TC-CAL-01 steps 1-4 the calendar link: shown, copied, the three "Add to" l
   await box.getByRole('button', { name: 'Copy link' }).waitFor({ timeout: 4000 });
   const shownFor = Date.now() - t0;
   assert.ok(shownFor > 1200 && shownFor < 3000, `step 2: "Copied" stayed for about ${shownFor} ms`);
-  record('functional', 'TC-CAL-01 "Copied" announced to assistive technology', await page.evaluate(() => Boolean(document.querySelector('section.feed [aria-live], section.feed [role=status]'))));
+  assert.deepEqual(await said(page), ['Calendar link copied.'], 'step 2: "Copied" is announced once');
 
   // Step 4 and the links of steps 6 and 7 (where they point; the calendar applications themselves are not driven).
   const webcal = link.replace(/^https?:/, 'webcal:');
@@ -452,10 +464,12 @@ test('TC-CAL-02 in the browser: "Replace link" asks first; Cancel keeps the link
   assert.equal(await field.inputValue(), old, 'Cancel leaves the link as it was');
   assert.equal((await fetch(old)).status, 200);
   answer = true;
+  await watchLive(page);
   await box.getByRole('button', { name: 'Replace link' }).click();
   await page.waitForFunction((o) => (document.querySelector('section.feed input') as HTMLInputElement).value !== o, old);
   const now = await field.inputValue();
   assert.notEqual(now, old, 'OK shows a new link');
+  assert.deepEqual(await said(page), ['Calendar link replaced. The old link no longer works.'], 'the replacement is announced once');
   assert.equal((await fetch(old)).status, 404, 'the old link stops working');
   assert.equal((await fetch(now)).status, 200, 'the new link works');
   assert.equal(await box.getByRole('link', { name: 'Add to Apple Calendar' }).getAttribute('href'), now.replace(/^https?:/, 'webcal:'), 'the "Add to" links follow the new link');
@@ -497,13 +511,13 @@ test('TC-EXT-08 [stand-in] steps 1-4 and 7: the edit form refuses an empty title
   await page.waitForTimeout(200);
   assert.deepEqual(posts.filter((p) => !/viewed/.test(p)), [], 'step 2 (date): nothing is sent with an empty date');
   assert.equal(await date.evaluate((el: HTMLInputElement) => el.validity.valueMissing), true, 'step 2 (date): the browser marks the date as missing');
-  // A title of spaces only: `required` lets it through. Record what happens.
+  // A title of spaces only must be refused as well (pattern on the field).
   await date.fill(ctx.date(10));
   await title.fill('   ');
   await save.click();
   await page.waitForTimeout(400);
   const afterSpaces = { sent: posts.filter((p) => !/viewed/.test(p)), formOpen: await detail.locator('form.edit').count(), heading: await detail.getByRole('heading', { level: 1 }).innerText() };
-  record('functional', 'TC-EXT-08 title of spaces only', afterSpaces);
+  record('functional', 'TC-EXT-08 title of spaces only', { ...afterSpaces, patternMismatch: afterSpaces.formOpen ? await title.evaluate((el: HTMLInputElement) => el.validity.patternMismatch) : null, message: afterSpaces.formOpen ? await title.evaluate((el: HTMLInputElement) => el.validationMessage) : null });
   if (afterSpaces.sent.length) soft.push(`a title of spaces only is accepted: the form closed and sent ${afterSpaces.sent.join(' ')}; heading now "${afterSpaces.heading}"`);
   if (!(await detail.locator('form.edit').count())) await detail.getByRole('button', { name: 'Edit', exact: true }).click();
 
@@ -542,17 +556,24 @@ test('Course screen: the search box filters by title across kinds', async () => 
   const search = page.getByRole('searchbox', { name: 'Search TEST 101 by title' });
   const titles = () => page.locator('.list-pane ul.rows .row-title').allInnerTexts();
   assert.deepEqual(await titles(), ['Homework 3', 'Homework 2', 'Homework 4', 'Homework 1', 'Homework 5'], 'opens on Assignments');
+  await watchLive(page);
   await search.fill('GUIDE');
   assert.deepEqual(await titles(), ['Project Guidelines.pdf'], 'finds a file from the Assignments tab, ignoring case');
   assert.match(await page.locator('.list-pane ul.rows .row-meta').first().innerText(), /^File/, 'each hit says what kind it is');
-  assert.deepEqual(await page.getByRole('tab').evaluateAll((els) => els.map((e) => e.getAttribute('aria-selected'))), i.kinds.map(() => 'false'), 'no kind tab is selected while searching');
+  assert.deepEqual(await page.locator('.kinds button').evaluateAll((els) => els.map((e) => e.getAttribute('aria-pressed'))), i.kinds.map(() => 'false'), 'no kind is pressed while searching');
+  await page.waitForTimeout(900);
+  assert.deepEqual(await said(page), ['1 item in TEST 101.'], 'the number of hits is announced once');
   await search.fill('e');
   const many = await titles();
   assert.ok(many.length > 5 && [...many].sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).join() === many.join(), `hits are sorted by title: ${many.join(', ')}`);
   await search.fill('zzz');
   assert.equal(await page.locator('.list-pane .empty').innerText(), 'Nothing in TEST 101 has “zzz” in its title.');
-  record('functional', 'search: result count or empty state announced (aria-live / role=status in the list pane)', await page.evaluate(() => Boolean(document.querySelector('.list-pane [aria-live], .list-pane [role=status]'))));
-  await page.getByRole('tab', { name: /^Files/ }).click();
+  await page.waitForTimeout(900);
+  const heard = await said(page);
+  record('functional', 'search: announcements while typing "e" then "zzz"', heard);
+  assert.equal(heard.at(-1), 'Nothing in TEST 101 matches.', 'the empty result is announced');
+  assert.ok(heard.length <= 2, `typing two searches made ${heard.length} announcements: ${JSON.stringify(heard)}`);
+  await page.getByRole('button', { name: /^Files/ }).click();
   assert.equal(await search.inputValue(), '', 'choosing a kind clears the search');
   assert.deepEqual(await titles(), ['diagram.png', 'Project Guidelines.pdf', 'Standards Reference.pdf']);
   await search.fill('quiz');
@@ -626,7 +647,7 @@ test('TC-INT-05 [stand-in] every page links to every feature, at 1280 and at 360
   assert.deepEqual(problems, []);
 });
 
-test('TC-INT-05 a new account with no Canvas connected: which link is marked current', async () => {
+test('TC-INT-05 a new account with no Canvas connected: only Settings is marked current', async () => {
   const { reset, signIn, STUDENT_B } = await import('../helpers.ts');
   await reset(ctx);
   const user: Api = await signIn(STUDENT_B);
@@ -742,4 +763,25 @@ test('TC-INT-10 first-use walkthrough: appears once per screen, Skip/Done is rem
   record('functional', 'TC-INT-10 walkthrough steps', seen);
   await context.close();
   assert.deepEqual(problems, []);
+});
+
+test('The web fonts do not hold up the first paint (Google Fonts delayed by 6 s)', async () => {
+  await (await import('../helpers.ts')).reset(ctx);
+  const context = await b.chrome().newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  let fontRequests = 0;
+  await page.route(/fonts\.(googleapis|gstatic)\.com/, async (route) => {
+    fontRequests++;
+    await new Promise((r) => setTimeout(r, 6000));
+    await route.abort();
+  });
+  const t0 = Date.now();
+  await page.goto(BASE, { waitUntil: 'commit' });
+  await page.getByRole('button', { name: /sign in/i }).waitFor({ timeout: 15_000 });
+  const shownAfter = Date.now() - t0;
+  const family = await page.locator('h1').evaluate((el) => getComputedStyle(el).fontFamily);
+  record('functional', 'fonts delayed 6 s: sign-in form visible after (ms)', { shownAfter, fontRequests, family });
+  await context.close();
+  assert.ok(fontRequests > 0, 'the page asked for its fonts');
+  assert.ok(shownAfter < 3000, `with the font stylesheet held for 6 s the sign-in form took ${shownAfter} ms to appear`);
 });
