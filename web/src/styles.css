@@ -114,6 +114,7 @@ del { background: var(--removed); border-radius: 2px; padding: 0 2px; }
 .app.wide-list { grid-template-columns: 232px minmax(0, 1fr); }
 .app.wide-list:not(.has-detail) .detail-pane { display: none; }
 .app.wide-list.has-detail { grid-template-columns: 232px minmax(640px, 1fr) minmax(300px, 34%); }
+.app.wide-list.has-detail .month { padding-inline: 12px; } /* a little more room per day beside the detail pane: a bold title must still fit in whole words */
 /* Between these widths a month and a detail pane do not both fit, so an open date takes the place of the calendar. */
 @media (min-width: 961px) and (max-width: 1179px) {
   .app.wide-list.has-detail { grid-template-columns: 232px minmax(0, 1fr); }

@@ -124,7 +124,15 @@ export function App() {
 
   return (
     <div className={`app ${route.sourceId && !onePane ? 'has-detail' : ''} ${view === 'dates' ? 'wide-list' : ''} ${onePane ? 'one-pane' : ''}`}>
-      <a className="skip" href="#content" onClick={(e) => (e.preventDefault(), focusOn('main'))}>
+      <a
+        className="skip"
+        href="#content"
+        onClick={(e) => {
+          e.preventDefault();
+          // With an item open on a narrow screen the list is hidden and the detail is the content.
+          focusOn(document.querySelector<HTMLElement>('main')?.offsetParent ? 'main' : '.detail h1');
+        }}
+      >
         Skip to content
       </a>
       <p className="sr-only" role="status" aria-live="polite">
