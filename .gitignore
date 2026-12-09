@@ -8,3 +8,5 @@ web/dist/
 *.md
 assigment references/
 data-test/
+tests/browser/screenshots/
+tests/browser/results/
