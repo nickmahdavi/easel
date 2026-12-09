@@ -197,14 +197,14 @@ function Admin() {
         <tbody>
           {data.users.map((u) => (
             <tr key={u.email}>
-              <td>{u.email}</td>
-              <td>{u.canvas_error ? 'Token rejected' : u.canvas_connected ? 'Connected' : 'Not connected'}</td>
-              <td>{u.sources}</td>
-              <td>{u.events}</td>
-              <td>{u.last_sync ? fmtAgo(u.last_sync) : 'Never'}</td>
-              <td>{u.extraction_failures}</td>
-              <td>{(u.input_tokens + u.output_tokens).toLocaleString()}</td>
-              <td>{u.own_llm_key ? 'Their own' : 'Easel’s'}</td>
+              <td data-label="Account">{u.email}</td>
+              <td data-label="Canvas">{u.canvas_error ? 'Token rejected' : u.canvas_connected ? 'Connected' : 'Not connected'}</td>
+              <td data-label="Items">{u.sources}</td>
+              <td data-label="Dates">{u.events}</td>
+              <td data-label="Last check">{u.last_sync ? fmtAgo(u.last_sync) : 'Never'}</td>
+              <td data-label="Failed reads">{u.extraction_failures}</td>
+              <td data-label="Tokens used">{(u.input_tokens + u.output_tokens).toLocaleString()}</td>
+              <td data-label="API key">{u.own_llm_key ? 'Their own' : 'Easel’s'}</td>
             </tr>
           ))}
         </tbody>

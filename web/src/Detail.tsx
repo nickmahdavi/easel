@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { focusOn } from './announce.ts';
 import { api, KIND_LABEL, type Link, type Revision, type Source } from './api.ts';
 import { diffWords, fileTypeLabel, fmtDateTime, fmtSize, htmlToText, safeHtml } from './util.ts';
 
@@ -19,7 +20,14 @@ export function Detail({ id, pigment, backHref, linkTo }: Props) {
 
   useEffect(() => {
     setSource(null);
-    api.source(id).then(setSource, (e: Error) => setError(e.message));
+    api.source(id).then(
+      (s) => {
+        setSource(s);
+        document.title = `${s.title} - Easel`;
+        focusOn('.detail h1'); // the pane just opened: start reading it here
+      },
+      (e: Error) => setError(e.message),
+    );
   }, [id]);
 
   if (error) return <div className="empty"><h2>Can't show this item</h2><p>{error}</p></div>;

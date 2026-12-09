@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Settings, SignIn } from './Account.tsx';
+import { announce, focusOn, onAnnounce } from './announce.ts';
 import { api, KIND_LABEL, KIND_ORDER, SignedOut, type Change, type Course, type CourseEvent, type Kind, type Me, type SourceRow, type SyncStatus } from './api.ts';
 import { DatesPane, ReviewPane } from './Dates.tsx';
 import { Detail } from './Detail.tsx';
@@ -37,6 +38,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0); // bumps after a sync so panes reload
   const [me, setMe] = useState<Me | null>(null);
+  const [spoken, setSpoken] = useState('');
+  useEffect(() => onAnnounce((m) => setSpoken((prev) => (prev === m ? m + '\u00a0' : m))), []); // a repeat still has to change the text to be read again
   const [signedOut, setSignedOut] = useState(false);
 
   useEffect(() => {
@@ -75,30 +78,48 @@ export function App() {
   const active = (courses ?? []).filter((c) => c.enabled);
   const course = active.find((c) => c.id === route.courseId) ?? null;
 
-  // Help can be read without signing in.
-  if (signedOut && route.view === 'help') return <main className="help-page"><Help section={route.section ?? null} signedOut /></main>;
-  if (signedOut) return <SignIn message={route.view === 'signin' ? (route.message ?? null) : null} />;
   // A new account has nothing to show until Canvas is connected, so it starts in Settings.
   const view = me && !me.canvas_connected && !courses?.length ? 'settings' : route.view === 'signin' ? 'dates' : route.view;
 
   const onePane = view === 'settings' || view === 'help';
+
+  // Changing screen: name the page, and put focus at the top of the new content so a keyboard
+  // or screen-reader user is not left on a link in the rail (or nowhere, if their control vanished).
+  const screenName = view === 'course' ? (course?.code ?? 'Course') : { dates: 'Dates', review: 'To review', changes: 'What changed', settings: 'Settings', help: 'Help' }[view];
+  const firstScreen = useRef(true);
+  useEffect(() => {
+    if (!route.sourceId) document.title = `${screenName} - Easel`;
+    if (firstScreen.current) firstScreen.current = false;
+    else if (!route.sourceId) focusOn('main');
+  }, [screenName, route.sourceId]);
   // The walkthrough for this screen, until the account has finished or skipped it.
   const introFor: Screen | null = me && courses && !error && view !== 'help' && !(view === 'course' && !course) && !me.intro_seen.includes(view) ? view : null;
 
+  // Every hook is above this point; these early returns must stay below them.
+  // Help can be read without signing in.
+  if (signedOut && route.view === 'help') return <main className="help-page"><Help section={route.section ?? null} signedOut /></main>;
+  if (signedOut) return <SignIn message={route.view === 'signin' ? (route.message ?? null) : null} />;
+
   return (
     <div className={`app ${route.sourceId && !onePane ? 'has-detail' : ''} ${view === 'dates' ? 'wide-list' : ''} ${onePane ? 'one-pane' : ''}`}>
-      <nav className="rail" aria-label="Courses">
+      <a className="skip" href="#content" onClick={(e) => (e.preventDefault(), focusOn('main'))}>
+        Skip to content
+      </a>
+      <p className="sr-only" role="status" aria-live="polite">
+        {spoken}
+      </p>
+      <nav className="rail" aria-label="Main">
         <a className="brand" href="#/dates">
           Easel
         </a>
-        <a className="rail-link" href="#/dates" aria-current={route.view === 'dates' ? 'page' : undefined}>
+        <a className="rail-link" href="#/dates" aria-current={view === 'dates' ? 'page' : undefined}>
           <span>Dates</span>
         </a>
-        <a className="rail-link" href="#/review" aria-current={route.view === 'review' ? 'page' : undefined}>
+        <a className="rail-link" href="#/review" aria-current={view === 'review' ? 'page' : undefined}>
           <span>To review</span>
           {toReview > 0 && <span className="count">{toReview}</span>}
         </a>
-        <a className="rail-link" href="#/changes" aria-current={route.view === 'changes' ? 'page' : undefined}>
+        <a className="rail-link" href="#/changes" aria-current={view === 'changes' ? 'page' : undefined}>
           <span>What changed</span>
           {changes.length > 0 && <span className="count">{changes.length}</span>}
         </a>
@@ -106,7 +127,7 @@ export function App() {
         <ul className="course-list">
           {active.map((c) => (
             <li key={c.id}>
-              <a href={href({ view: 'course', courseId: c.id })} aria-current={course?.id === c.id ? 'page' : undefined}>
+              <a href={href({ view: 'course', courseId: c.id })} aria-current={view === 'course' && course?.id === c.id ? 'page' : undefined}>
                 <span className="chip" style={{ background: pigment(c.id) }} aria-hidden />
                 <span>
                   <span className="course-code">{c.code}</span>
@@ -129,8 +150,8 @@ export function App() {
         </a>
       </nav>
 
-      <main className="list-pane">
-        {introFor && <Intro key={introFor} screen={introFor} onDone={() => api.introSeen(introFor).then(setMe)} />}
+      <main className="list-pane" id="content" tabIndex={-1}>
+        {introFor && <Intro key={introFor} screen={introFor} onDone={() => api.introSeen(introFor).then((m) => (setMe(m), focusOn('main')))} />}
         {error ? (
           <div className="empty">
             <h2>Can't reach the Easel server</h2>
@@ -139,7 +160,7 @@ export function App() {
         ) : view === 'help' ? (
           <Help section={route.section ?? null} signedOut={false} />
         ) : !courses ? null : view === 'settings' && me ? (
-          <Settings me={me} courses={courses} onMe={(m) => (setMe(m), setVersion((v) => v + 1))} onCourses={(c) => (setCourses(c), setVersion((v) => v + 1))} />
+          <Settings me={me} courses={courses} onMe={(m) => (!me.canvas_connected && m.canvas_connected && announce('Canvas connected. Easel is reading your courses.'), setMe(m), setVersion((v) => v + 1))} onCourses={(c) => (setCourses(c), setVersion((v) => v + 1))} />
         ) : route.view === 'course' && course ? (
           <CoursePane key={`${course.id}-${version}`} course={course} color={pigment(course.id)} selected={route.sourceId} />
         ) : route.view === 'changes' ? (
@@ -153,7 +174,7 @@ export function App() {
 
       <section className="detail-pane" aria-label="Details">
         {route.sourceId && isEventView ? (
-          <EventDetail key={`${route.sourceId}-${version}`} id={route.sourceId} pigment={pigment} backHref={href({ view: route.view })} onChanged={reloadEvents} />
+          <EventDetail key={`${route.sourceId}-${version}`} id={route.sourceId} pigment={pigment} backHref={href({ view: route.view })} backLabel={route.view === 'review' ? 'Back to To review' : 'Back to dates'} onChanged={reloadEvents} />
         ) : route.sourceId ? (
           <Detail
             key={`${route.sourceId}-${version}`}
@@ -218,6 +239,12 @@ function CoursePane({ course, color, selected }: { course: Course; color: string
     if (kind === 'announcement' || kind === 'discussion') return list.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
     return list.sort(byTitle);
   }, [rows, kind, query]);
+  // Say how many results a search has, since nothing else tells a screen-reader user the list changed.
+  useEffect(() => {
+    if (!query.trim() || !rows) return;
+    const t = setTimeout(() => announce(shown.length === 0 ? `Nothing in ${course.code} matches.` : `${shown.length} ${shown.length === 1 ? 'item' : 'items'} in ${course.code}.`), 600);
+    return () => clearTimeout(t);
+  }, [query, shown.length]);
 
   return (
     <>
@@ -226,9 +253,9 @@ function CoursePane({ course, color, selected }: { course: Course; color: string
         <p>{courseTitle(course)}</p>
       </header>
       <div className="filters">
-        <div className="kinds" role="tablist" aria-label="Kind of item">
+        <div className="kinds" role="group" aria-label="Kind of item">
           {kinds.map((k) => (
-            <button key={k} role="tab" aria-selected={!query && k === kind} onClick={() => (setKind(k), setQuery(''))}>
+            <button key={k} aria-pressed={!query && k === kind} onClick={() => (setKind(k), setQuery(''))}>
               {KIND_LABEL[k][1]} <span className="count">{course.counts[k]}</span>
             </button>
           ))}

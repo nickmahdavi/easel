@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
+import { announce, focusOn } from './announce.ts';
 import { api, KIND_LABEL, TYPE_LABEL, type EventDetail as Event, type EventPatch } from './api.ts';
-import { dateMoved, eventState, eventTime, isUpdated } from './Dates.tsx';
+import { dateMoved, eventDay, eventState, eventTime, isUpdated } from './Dates.tsx';
 import { fmtDate, fmtDay } from './util.ts';
 
-type Props = { id: number; pigment: (courseId: number) => string; backHref: string; onChanged: () => void };
+type Props = { id: number; pigment: (courseId: number) => string; backHref: string; backLabel: string; onChanged: () => void };
 
 const dayOf = (date: string) => fmtDay(date + 'T12:00:00');
 /** "15:00" -> "3:00 PM", in the course's own time zone as the source stated it. */
 const clock = (hhmm: string) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(`2000-01-01T${hhmm}:00`));
 
-export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
+export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Props) {
   const [event, setEvent] = useState<Event | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -21,6 +22,8 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
       .event(id)
       .then((e) => {
         setEvent(e);
+        document.title = `${e.title} - Easel`;
+        focusOn('.detail h1'); // the pane just opened: start reading it here
         // Opening an event clears its "date changed" marker.
         if (isUpdated(e)) api.updateEvent(id, { viewed: true }).then(onChanged);
       })
@@ -30,12 +33,15 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
   if (error) return <div className="empty"><h2>Can't show this date</h2><p>{error}</p></div>;
   if (!event) return null;
 
-  const save = async (patch: EventPatch) => {
+  const save = async (patch: EventPatch, said: string) => {
     try {
       setEvent(await api.updateEvent(id, patch));
       setEditing(false);
       setError(null);
       onChanged();
+      // The button that was pressed may be gone now; keep focus in the pane and say what happened.
+      announce(said);
+      focusOn('.detail h1');
     } catch (e) {
       setError((e as Error).message);
     }
@@ -52,14 +58,15 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
 
   return (
     <article className="detail" style={{ '--pigment': pigment(event.course_id) } as React.CSSProperties}>
-      <a className="back" href={backHref}>Back to dates</a>
+      <a className="back" href={backHref}>{backLabel}</a>
       <header>
         <p className="where">
           {event.course_code}, {TYPE_LABEL[event.type].toLowerCase()}, {event.priority} priority
         </p>
         <h1>{event.title}</h1>
         <p className="when">
-          {dayOf(event.date)}
+          {/* A timed date is shown in the browser's time zone, like the list and the month; the day can differ from the course's. */}
+          {dayOf(eventDay(event))}
           {time ? ` at ${time}` : ', all day'}
         </p>
       </header>
@@ -79,12 +86,12 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
           {event.edited ? ' You edited this date.' : ''}
         </p>
         <div className="actions">
-          {event.user_status !== 'confirmed' && (!event.on_calendar || event.needs_review) ? <button className="primary" onClick={() => save({ status: 'confirmed' })}>Confirm this date</button> : null}
-          {event.user_status !== 'rejected' && <button onClick={() => save({ status: 'rejected' })}>Not a real date</button>}
-          {event.user_status && <button onClick={() => save({ status: null })}>Undo my decision</button>}
+          {event.user_status !== 'confirmed' && (!event.on_calendar || event.needs_review) ? <button className="primary" onClick={() => save({ status: 'confirmed' }, 'Confirmed. This date is on your calendar.')}>Confirm this date</button> : null}
+          {event.user_status !== 'rejected' && <button onClick={() => save({ status: 'rejected' }, 'Removed. This date is not on your calendar.')}>Not a real date</button>}
+          {event.user_status && <button onClick={() => save({ status: null }, 'Your decision was undone.')}>Undo my decision</button>}
           {!editing && <button onClick={() => setEditing(true)}>Edit</button>}
         </div>
-        {editing && <EditForm event={event} onSave={save} onCancel={() => setEditing(false)} />}
+        {editing && <EditForm event={event} onSave={(p, said) => save(p, said)} onCancel={() => (setEditing(false), focusOn('.detail h1'))} />}
       </section>
 
       <section>
@@ -100,6 +107,7 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
               <p className="evidence-says">
                 Says {dayOf(v.date)}
                 {v.time ? ` at ${clock(v.time)}` : ''}
+                {v.time && otherZone(event.time_zone) ? ` (${event.time_zone} time)` : ''}
                 {v.date !== event.source_date ? <span className="tag removed">Different date</span> : null}
                 {v.changes_earlier_date ? <span className="tag edited">Announces a change</span> : null}
                 {!v.from_canvas && <span className="muted"> {v.confidence} confidence</span>}
@@ -113,13 +121,17 @@ export function EventDetail({ id, pigment, backHref, onChanged }: Props) {
   );
 }
 
-function EditForm({ event, onSave, onCancel }: { event: Event; onSave: (p: EventPatch) => void; onCancel: () => void }) {
+/** True when the browser is not in the course's time zone, so times quoted from sources need their zone named. */
+const otherZone = (zone: string | null) => Boolean(zone) && Intl.DateTimeFormat().resolvedOptions().timeZone !== zone;
+
+function EditForm({ event, onSave, onCancel }: { event: Event; onSave: (p: EventPatch, said: string) => void; onCancel: () => void }) {
   const [title, setTitle] = useState(event.title);
   const [date, setDate] = useState(event.date);
   const [time, setTime] = useState(event.time ?? '');
   return (
     <form
       className="edit"
+      onKeyDown={(e) => e.key === 'Escape' && onCancel()}
       onSubmit={(e) => {
         e.preventDefault();
         // Only send what differs from the sources, so later source changes still come through for the rest.
@@ -127,12 +139,12 @@ function EditForm({ event, onSave, onCancel }: { event: Event; onSave: (p: Event
           title: title.trim() && title.trim() !== event.source_title ? title.trim() : null,
           date: date !== event.source_date ? date : null,
           time: time === (event.source_time ?? '') ? null : time,
-        });
+        }, 'Changes saved.');
       }}
     >
       <label>
         Title
-        <input value={title} onChange={(e) => setTitle(e.target.value)} required />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} required pattern=".*\S.*" title="Enter a title" autoFocus />
       </label>
       <label>
         Date
@@ -145,7 +157,7 @@ function EditForm({ event, onSave, onCancel }: { event: Event; onSave: (p: Event
       <div className="actions">
         <button className="primary" type="submit">Save changes</button>
         <button type="button" onClick={onCancel}>Cancel</button>
-        {event.edited ? <button type="button" onClick={() => onSave({ title: null, date: null, time: null })}>Use what the sources say</button> : null}
+        {event.edited ? <button type="button" onClick={() => onSave({ title: null, date: null, time: null }, 'Your edits were removed. This date shows what the sources say.')}>Use what the sources say</button> : null}
       </div>
     </form>
   );

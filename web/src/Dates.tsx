@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { announce, focusOn } from './announce.ts';
 import { api, TYPE_LABEL, type CourseEvent } from './api.ts';
 import { fmtDay } from './util.ts';
 
@@ -17,8 +18,9 @@ export function eventState(e: CourseEvent, today = ymd(new Date())): { label: st
   if (e.needs_review) return { label: e.conflict ? 'Sources disagree' : 'Unconfirmed', cls: 'tentative' };
   const s = e.submission;
   if (s?.missing) return { label: 'Missing', cls: 'late' };
-  if (s?.late) return { label: 'Late', cls: 'late' };
+  // Once work is graded that is its state, even if it went in late.
   if (s?.graded) return { label: 'Graded', cls: 'graded done' };
+  if (s?.late) return { label: 'Late', cls: 'late' };
   if (s?.submitted) return { label: 'Submitted', cls: 'done' };
   if (eventDay(e) < today) return { label: null, cls: 'done' };
   return { label: null, cls: '' };
@@ -33,7 +35,8 @@ export const updateLabel = (e: CourseEvent) => (dateMoved(e) ? 'Date changed' : 
 type PaneProps = { events: CourseEvent[]; pigment: (courseId: number) => string; selected: number | null };
 
 export function DatesPane({ events, pigment, selected }: PaneProps) {
-  const [mode, setMode] = useState<'month' | 'list'>('month');
+  // A month grid has no room for titles on a phone, so small screens start in the list.
+  const [mode, setMode] = useState<'month' | 'list'>(() => (matchMedia('(max-width: 600px)').matches ? 'list' : 'month'));
   const [month, setMonth] = useState(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -61,37 +64,41 @@ export function DatesPane({ events, pigment, selected }: PaneProps) {
           <h1>Dates</h1>
           <p>Every deadline and exam Easel found, from Canvas and from your course documents.</p>
         </div>
-        <div className="seg" role="tablist" aria-label="View">
-          <button role="tab" aria-selected={mode === 'month'} onClick={() => setMode('month')}>Month</button>
-          <button role="tab" aria-selected={mode === 'list'} onClick={() => setMode('list')}>List</button>
+        <div className="seg" role="group" aria-label="View">
+          <button aria-pressed={mode === 'month'} onClick={() => setMode('month')}>Month</button>
+          <button aria-pressed={mode === 'list'} onClick={() => setMode('list')}>List</button>
         </div>
       </header>
 
       {events.length === 0 ? (
         <div className="empty quiet">
-          <p>No dates yet. Check Canvas, then run <code>npm run extract</code> to read your course documents.</p>
+          <p>No dates yet. Easel shows them here once it has read your courses.</p>
         </div>
       ) : mode === 'month' ? (
         <section className="month" aria-label={monthFmt.format(month)}>
           <div className="month-nav">
-            <h2>{monthFmt.format(month)}</h2>
-            <button onClick={() => step(-1)} aria-label="Previous month">Earlier</button>
+            <h2 aria-live="polite">{monthFmt.format(month)}</h2>
+            <button onClick={() => step(-1)}>Earlier</button>
             <button onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}>Today</button>
-            <button onClick={() => step(1)} aria-label="Next month">Later</button>
+            <button onClick={() => step(1)}>Later</button>
           </div>
-          <div className="grid" role="grid">
-            <div className="weekdays" role="row">
+          {/* Not an ARIA grid: it is a plain layout of days, each announcing its own full date, and the dates in it are ordinary links. */}
+          <div className="grid">
+            <div className="weekdays" aria-hidden>
               {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-                <span key={d} role="columnheader">{d}</span>
+                <span key={d}>{d}</span>
               ))}
             </div>
             {Array.from({ length: weeks }, (_, w) => (
-              <div className="week" role="row" key={w}>
+              <div className="week" key={w}>
                 {cells.slice(w * 7, w * 7 + 7).map((d) => {
                   const key = ymd(d);
                   return (
-                    <div key={key} role="gridcell" className={`day-cell ${d.getMonth() !== month.getMonth() ? 'outside' : ''} ${key === today ? 'today' : ''}`}>
-                      <span className="day-num" aria-label={fmtDay(key + 'T12:00:00')}>{d.getDate()}</span>
+                    <div key={key} className={`day-cell ${d.getMonth() !== month.getMonth() ? 'outside' : ''} ${key === today ? 'today' : ''}`} aria-current={key === today ? 'date' : undefined}>
+                      <span className="day-num">
+                        <span aria-hidden>{d.getDate()}</span>
+                        <span className="sr-only">{fmtDay(key + 'T12:00:00')}{key === today ? ', today' : ''}</span>
+                      </span>
                       {(byDay.get(key) ?? []).map((e) => (
                         <EventPill key={e.id} event={e} color={pigment(e.course_id)} selected={selected === e.id} today={today} />
                       ))}
@@ -114,11 +121,13 @@ export function DatesPane({ events, pigment, selected }: PaneProps) {
 function EventPill({ event: e, color, selected, today }: { event: CourseEvent; color: string; selected: boolean; today: string }) {
   const state = eventState(e, today);
   const moved = isUpdated(e);
-  const spoken = [e.course_code, e.title, eventTime(e), state.label, updateLabel(e)?.toLowerCase()].filter(Boolean).join(', ');
+  // The link's name is its visible text (title, state) followed by the rest for screen readers.
+  const rest = [e.course_code, eventTime(e) ?? 'all day', updateLabel(e)?.toLowerCase()].filter(Boolean).join(', ');
   return (
-    <a href={`#/dates/${e.id}`} className={`pill ${state.cls} ${moved ? 'moved' : ''}`} style={{ '--pigment': color } as React.CSSProperties} aria-current={selected ? 'true' : undefined} aria-label={spoken} title={spoken}>
+    <a href={`#/dates/${e.id}`} className={`pill ${state.cls} ${moved ? 'moved' : ''}`} style={{ '--pigment': color } as React.CSSProperties} aria-current={selected ? 'true' : undefined} title={`${e.title}, ${rest}`}>
       <span className="pill-title">{e.title}</span>
-      {state.label && state.cls !== 'done' && <span className="pill-state">{state.label}</span>}
+      {state.label && <span className="pill-state">{state.label}</span>}
+      <span className="sr-only">, {rest}</span>
     </a>
   );
 }
@@ -206,8 +215,27 @@ export function ReviewPane({ events, pigment, selected, onDecide }: PaneProps & 
           view="review"
           actions={(e) => (
             <span className="row-actions">
-              <button onClick={() => onDecide(e.id, 'confirmed')}>Confirm</button>
-              <button onClick={() => onDecide(e.id, 'rejected')}>Not a real date</button>
+              <button
+                aria-label={`Confirm ${e.title}`}
+                onClick={() => {
+                  onDecide(e.id, 'confirmed');
+                  // The row leaves the list, taking focus with it; put it somewhere sensible and say what happened.
+                  announce(`Confirmed ${e.title}. It is now on your calendar.`);
+                  focusOn('main h1');
+                }}
+              >
+                Confirm
+              </button>
+              <button
+                aria-label={`Not a real date: ${e.title}`}
+                onClick={() => {
+                  onDecide(e.id, 'rejected');
+                  announce(`Removed ${e.title}.`);
+                  focusOn('main h1');
+                }}
+              >
+                Not a real date
+              </button>
             </span>
           )}
         />
@@ -234,6 +262,7 @@ Confirmed dates appear in your calendar app and stay up to date. While Easel run
         <button
           onClick={async () => {
             await navigator.clipboard.writeText(url);
+            announce('Calendar link copied.');
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
           }}
@@ -245,7 +274,7 @@ Confirmed dates appear in your calendar app and stay up to date. While Easel run
         <a className="button" href={`https://outlook.live.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Easel`} target="_blank" rel="noreferrer">Add to Outlook</a>
         <button
           onClick={() => {
-            if (confirm('Replace the calendar link? The old link stops working, and calendar apps using it will need the new one.')) api.rotateFeed().then((f) => setUrl(f.url));
+            if (confirm('Replace the calendar link? The old link stops working, and calendar apps using it will need the new one.')) api.rotateFeed().then((f) => (setUrl(f.url), announce('Calendar link replaced. The old link no longer works.')));
           }}
         >
           Replace link
