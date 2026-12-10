@@ -10,6 +10,9 @@ function key(): Buffer {
   return createHash('sha256').update(secret).digest();
 }
 
+/** Throws, with a message fit to show an operator, unless EASEL_SECRET is set and long enough. Called when the server starts. */
+export const checkSecret = (): void => void key();
+
 export function encrypt(plain: string): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key(), iv);

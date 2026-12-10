@@ -156,6 +156,15 @@ test('TC-INT-03 stored secrets are encrypted (steps 1-4)', async () => {
   for (const [name, plain] of Object.entries(secrets)) assert.ok(!log.includes(plain), `step 4: the server log contains the ${name}`);
 });
 
+test('TC-INT-03 (extra) the server refuses to start without a usable EASEL_SECRET', async () => {
+  try {
+    await assert.rejects(ctx.restartServer({ EASEL_SECRET: 'too-short' }), /Easel server exited \(1\)[\s\S]*Easel cannot start: EASEL_SECRET must be set to at least 32 characters/);
+  } finally {
+    await ctx.restartServer();
+  }
+  assert.equal((await fetch(`${BASE}/auth/config`)).status, 200, 'and starts again with the real one');
+});
+
 test('TC-INT-04 (part of step 4, local) the session cookie is HttpOnly, and Secure when Easel is served over https', async () => {
   const r = await new Browser().post('/auth/dev', { email: STUDENT_A });
   const cookie = r.headers.getSetCookie().find((c) => c.startsWith('easel_session='))!;

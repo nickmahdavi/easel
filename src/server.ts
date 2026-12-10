@@ -10,7 +10,7 @@ import { connect, migrate } from './db.ts';
 import { EXTRACTOR_VERSION, HOST_DAILY_TOKENS, hostTokensToday } from './extract.ts';
 import { buildFeed, feedToken, userForFeedToken } from './ical.ts';
 import { runPipeline } from './pipeline.ts';
-import { decrypt, encrypt } from './secrets.ts';
+import { checkSecret, decrypt, encrypt } from './secrets.ts';
 import { blobPath, hasBlob } from './files.ts';
 import { isDate, isTime, toUtc } from './time.ts';
 
@@ -21,6 +21,15 @@ const CANVAS_BASE_URL = process.env.CANVAS_BASE_URL ?? 'https://canvas.case.edu'
 const SYNC_EVERY_MS = Number(process.env.EASEL_SYNC_MINUTES ?? 45) * 60_000;
 /** How many users' scheduled checks may run at once. */
 const SYNC_PARALLEL = 3;
+
+// Without a usable EASEL_SECRET nothing can be encrypted, and the first student to connect Canvas
+// would get an error. Better to refuse to start, and say why.
+try {
+  checkSecret();
+} catch (err) {
+  console.error(`Easel cannot start: ${(err as Error).message}`);
+  process.exit(1);
+}
 
 const sql = connect();
 await migrate(sql);
