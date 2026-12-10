@@ -4,13 +4,13 @@ import { api, errorText, KIND_LABEL, TYPE_LABEL, type EventDetail as Event, type
 import { dateMoved, eventDay, eventState, eventTime, isUpdated } from './Dates.tsx';
 import { fmtDate, fmtDay } from './util.ts';
 
-type Props = { id: number; pigment: (courseId: number) => string; backHref: string; backLabel: string; onChanged: () => void };
+type Props = { id: number; /** changes when the list's copy of this event changes */ stamp?: string; pigment: (courseId: number) => string; backHref: string; backLabel: string; onChanged: () => void };
 
 const dayOf = (date: string) => fmtDay(date + 'T12:00:00');
 /** "15:00" -> "3:00 PM", in the course's own time zone as the source stated it. */
 const clock = (hhmm: string) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(`2000-01-01T${hhmm}:00`));
 
-export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Props) {
+export function EventDetail({ id, stamp, pigment, backHref, backLabel, onChanged }: Props) {
   const [event, setEvent] = useState<Event | null>(null);
   const [error, setError] = useState<string | null>(null); // the event could not be loaded
   const [problem, setProblem] = useState<string | null>(null); // a change could not be saved
@@ -30,6 +30,15 @@ export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Pro
       })
       .catch((e) => setError(errorText(e)));
   }, [id]);
+
+  // The same event was changed somewhere else on the page (a button on its row in To review):
+  // show what it is now. Nothing typed into the edit form is touched.
+  const [seen, setSeen] = useState(stamp);
+  useEffect(() => {
+    if (stamp === seen) return;
+    setSeen(stamp);
+    if (event) api.event(id).then(setEvent, () => {});
+  }, [stamp]);
 
   if (error) return <div className="empty"><h2>Can't show this date</h2><p>{error}</p></div>;
   if (!event) return null;

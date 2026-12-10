@@ -246,7 +246,7 @@ export function App() {
 
       <section className="detail-pane" aria-label="Details">
         {route.sourceId && isEventView ? (
-          <EventDetail key={`${route.sourceId}-${version}`} id={route.sourceId} pigment={pigment} backHref={href({ view: route.view })} backLabel={route.view === 'review' ? 'Back to To review' : 'Back to dates'} onChanged={reloadEvents} />
+          <EventDetail key={`${route.sourceId}-${version}`} id={route.sourceId} stamp={openStamp} pigment={pigment} backHref={href({ view: route.view })} backLabel={route.view === 'review' ? 'Back to To review' : 'Back to dates'} onChanged={reloadEvents} />
         ) : route.sourceId ? (
           <Detail
             key={`${route.sourceId}-${version}`}
