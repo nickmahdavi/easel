@@ -265,3 +265,5 @@ a.pill:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
 
 /* Failures shown beside what failed, and the rail of an account with no Canvas yet */
 .rail-note { font-size: 13px; color: var(--muted); padding: 8px; max-width: 28ch; }
+.pane-notice { margin: 14px 20px 0; max-width: 68ch; }
+.intro .notice { font-size: 14px; }

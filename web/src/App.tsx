@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Settings, SignIn } from './Account.tsx';
 import { announce, detailClosed, focusOn, onAnnounce } from './announce.ts';
-import { api, KIND_LABEL, KIND_ORDER, SignedOut, type Change, type Course, type CourseEvent, type Kind, type Me, type SourceRow, type SyncStatus } from './api.ts';
+import { api, errorText, KIND_LABEL, KIND_ORDER, onSignedOut, SignedOut, Unreachable, type Change, type Course, type CourseEvent, type Kind, type Me, type SourceRow, type SyncStatus } from './api.ts';
 import { DatesPane, ReviewPane } from './Dates.tsx';
 import { Detail } from './Detail.tsx';
 import { EventDetail } from './EventDetail.tsx';
@@ -41,6 +41,12 @@ export function App() {
   const [spoken, setSpoken] = useState('');
   useEffect(() => onAnnounce((m) => setSpoken((prev) => (prev === m ? m + '\u00a0' : m))), []); // a repeat still has to change the text to be read again
   const [signedOut, setSignedOut] = useState(false);
+  const [lostSession, setLostSession] = useState(false); // signed out while using Easel, as opposed to never signed in
+  const [unreachable, setUnreachable] = useState(false);
+  const [syncProblem, setSyncProblem] = useState<string | null>(null);
+  const wasSignedIn = useRef(false);
+  // Any request that finds the session gone brings the app back to sign-in, whichever screen made it.
+  useEffect(() => onSignedOut(() => (setSignedOut(true), setLostSession(wasSignedIn.current))), []);
 
   useEffect(() => {
     const on = () => setRoute(readRoute());
@@ -50,18 +56,24 @@ export function App() {
 
   useEffect(() => {
     Promise.all([api.courses(), api.changes(), api.sync(), api.events(), api.me()])
-      .then(([c, ch, s, ev, m]) => (setCourses(c), setChanges(ch), setStatus(s), setEvents(ev), setMe(m), setError(null)))
-      .catch((e: Error) => (e instanceof SignedOut ? setSignedOut(true) : setError(e.message)));
+      .then(([c, ch, s, ev, m]) => ((wasSignedIn.current = true), setCourses(c), setChanges(ch), setStatus(s), setEvents(ev), setMe(m), setError(null)))
+      .catch((e: Error) => (e instanceof SignedOut ? setSignedOut(true) : (setError(e.message), setUnreachable(e instanceof Unreachable))));
   }, [version]);
 
   // While a sync runs, poll; when it ends, reload everything.
   useEffect(() => {
     if (!status?.running) return;
     const t = setInterval(async () => {
-      const s = await api.sync().catch(() => null);
-      if (!s) return;
-      setStatus(s);
-      if (!s.running) setVersion((v) => v + 1);
+      try {
+        const s = await api.sync();
+        setStatus(s);
+        if (!s.running) setVersion((v) => v + 1);
+      } catch (e) {
+        // Stop asking; the check itself carries on at the server.
+        clearInterval(t);
+        setStatus((s) => s && { ...s, running: false });
+        if (errorText(e)) setSyncProblem('Easel lost touch with the check. Reload the page to see how it went.');
+      }
     }, 2000);
     return () => clearInterval(t);
   }, [status?.running]);
@@ -72,7 +84,14 @@ export function App() {
     return (id: number) => map.get(id) ?? '#5b6470';
   }, [courses]);
 
-  const reloadEvents = useCallback(() => api.events().then(setEvents), []);
+  const reloadEvents = useCallback(() => api.events().then(setEvents, () => {}), []);
+  const startSync = () => {
+    setSyncProblem(null);
+    api.startSync().then(setStatus, (e) => {
+      const text = errorText(e);
+      if (text) (setSyncProblem(`Easel couldn't start the check: ${text}.`), announce(`Easel couldn't start the check: ${text}.`));
+    });
+  };
   const toReview = events.filter((e) => e.needs_review).length;
   const isEventView = route.view === 'dates' || route.view === 'review';
   const active = (courses ?? []).filter((c) => c.enabled);
@@ -124,7 +143,7 @@ export function App() {
   // Every hook is above this point; these early returns must stay below them.
   // Help can be read without signing in.
   if (signedOut && route.view === 'help') return <main className="help-page"><Help section={route.section ?? null} signedOut /></main>;
-  if (signedOut) return <SignIn message={route.view === 'signin' ? (route.message ?? null) : null} />;
+  if (signedOut) return <SignIn message={lostSession ? 'You were signed out. Sign in again to continue.' : route.view === 'signin' ? (route.message ?? null) : null} />;
 
   return (
     <div className={`app ${route.sourceId && !onePane ? 'has-detail' : ''} ${view === 'dates' ? 'wide-list' : ''} ${onePane ? 'one-pane' : ''}`}>
@@ -178,7 +197,7 @@ export function App() {
             </li>
           ))}
         </ul>
-        <SyncControl status={status} onStart={() => api.startSync().then(setStatus)} />
+        <SyncControl status={status} problem={syncProblem} onStart={startSync} />
         {me && (
           <a className="rail-link account" href="#/settings" aria-current={view === 'settings' ? 'page' : undefined}>
             <span>Settings</span>
@@ -239,7 +258,7 @@ export function App() {
   );
 }
 
-function SyncControl({ status, onStart }: { status: SyncStatus | null; onStart: () => void }) {
+function SyncControl({ status, problem, onStart }: { status: SyncStatus | null; problem: string | null; onStart: () => void }) {
   if (!status) return null;
   return (
     <div className="sync">
@@ -251,8 +270,10 @@ function SyncControl({ status, onStart }: { status: SyncStatus | null; onStart: 
           ? status.course
             ? `Reading ${status.course}. This takes about two minutes.`
             : 'Starting.'
-          : status.error
-            ? `Last check failed: ${status.error}`
+          : problem
+            ? problem
+            : status.error
+              ? `Last check failed: ${status.error}`
             : status.last
               ? `Checked ${fmtAgo(status.last.finished_at)}`
               : 'Not checked yet'}
@@ -272,9 +293,12 @@ function CoursePane({ course, color, selected }: { course: Course; color: string
   const [kind, setKind] = useState<Kind>(kinds[0] ?? 'assignment');
   const [query, setQuery] = useState('');
 
+  const [problem, setProblem] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    api.sources(course.id).then(setRows);
-  }, [course.id]);
+    setProblem(null);
+    api.sources(course.id).then(setRows, (e) => setProblem(errorText(e)));
+  }, [course.id, attempt]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -308,7 +332,14 @@ function CoursePane({ course, color, selected }: { course: Course; color: string
         </div>
         <input type="search" placeholder={`Search ${course.code} by title`} aria-label={`Search ${course.code} by title`} value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
-      {rows && shown.length === 0 ? (
+      {problem ? (
+        <div className="empty" role="alert">
+          <p>Easel couldn't load {course.code} ({problem}).</p>
+          <div className="actions">
+            <button onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+          </div>
+        </div>
+      ) : rows && shown.length === 0 ? (
         <div className="empty quiet">
           <p>{query ? `Nothing in ${course.code} has “${query}” in its title.` : 'Nothing here yet.'}</p>
         </div>

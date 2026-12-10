@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { announce, focusOn } from './announce.ts';
-import { api, TYPE_LABEL, type CourseEvent } from './api.ts';
+import { api, errorText, TYPE_LABEL, type CourseEvent } from './api.ts';
 import { fmtDay } from './util.ts';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -257,21 +257,42 @@ export function ReviewPane({ events, pigment, selected, onDecide }: PaneProps & 
 function FeedBox() {
   const [url, setUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const failed = (what: string) => (e: unknown) => {
+    const text = errorText(e);
+    if (text) (setProblem(`${what}: ${text}.`), announce(`${what}.`));
+  };
   useEffect(() => {
-    api.feed().then((f) => setUrl(f.url));
+    api.feed().then((f) => setUrl(f.url), failed('Easel couldn’t load your calendar link'));
   }, []);
-  if (!url) return null;
+  if (!url)
+    return problem ? (
+      <section className="feed">
+        <h2>Subscribe in your calendar app</h2>
+        <p className="notice">{problem} Reload the page to try again.</p>
+      </section>
+    ) : null;
   return (
     <section className="feed">
       <h2>Subscribe in your calendar app</h2>
       <p>
 Confirmed dates appear in your calendar app and stay up to date. While Easel runs on this computer, only calendar apps on this computer can reach the link; Google Calendar and Outlook on the web need Easel hosted online.
       </p>
+      {problem && <p className="notice">{problem}</p>}
       <div className="feed-row">
         <input readOnly value={url} aria-label="Calendar link" onFocus={(e) => e.target.select()} />
         <button
           onClick={async () => {
-            await navigator.clipboard.writeText(url);
+            try {
+              await navigator.clipboard.writeText(url);
+            } catch {
+              // Browsers refuse the clipboard on some pages; the link is in the box to copy by hand.
+              setProblem('Your browser didn’t allow copying. Select the link in the box and copy it yourself.');
+              announce('Your browser didn’t allow copying. Select the link in the box and copy it yourself.');
+              document.querySelector<HTMLInputElement>('.feed-row input')?.focus();
+              return;
+            }
+            setProblem(null);
             announce('Calendar link copied.');
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
@@ -284,7 +305,8 @@ Confirmed dates appear in your calendar app and stay up to date. While Easel run
         <a className="button" href={`https://outlook.live.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Easel`} target="_blank" rel="noreferrer">Add to Outlook</a>
         <button
           onClick={() => {
-            if (confirm('Replace the calendar link? The old link stops working, and calendar apps using it will need the new one.')) api.rotateFeed().then((f) => (setUrl(f.url), announce('Calendar link replaced. The old link no longer works.')));
+            if (confirm('Replace the calendar link? The old link stops working, and calendar apps using it will need the new one.'))
+              api.rotateFeed().then((f) => (setUrl(f.url), setProblem(null), announce('Calendar link replaced. The old link no longer works.')), failed('Easel couldn’t replace the link'));
           }}
         >
           Replace link

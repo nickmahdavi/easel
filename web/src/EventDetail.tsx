@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { announce, firstOpen, focusOn } from './announce.ts';
-import { api, KIND_LABEL, TYPE_LABEL, type EventDetail as Event, type EventPatch } from './api.ts';
+import { api, errorText, KIND_LABEL, TYPE_LABEL, type EventDetail as Event, type EventPatch } from './api.ts';
 import { dateMoved, eventDay, eventState, eventTime, isUpdated } from './Dates.tsx';
 import { fmtDate, fmtDay } from './util.ts';
 
@@ -25,9 +25,9 @@ export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Pro
         document.title = `${e.title} - Easel`;
         if (firstOpen(`event:${id}`)) focusOn('.detail h1'); // the user just opened it: start reading here
         // Opening an event clears its "date changed" marker.
-        if (isUpdated(e)) api.updateEvent(id, { viewed: true }).then(onChanged);
+        if (isUpdated(e)) api.updateEvent(id, { viewed: true }).then(onChanged, () => {});
       })
-      .catch((e: Error) => setError(e.message));
+      .catch((e) => setError(errorText(e)));
   }, [id]);
 
   if (error) return <div className="empty"><h2>Can't show this date</h2><p>{error}</p></div>;

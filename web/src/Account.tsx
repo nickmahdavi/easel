@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type AdminOverview, type AuthConfig, type Course, type Me } from './api.ts';
+import { api, errorText, type AdminOverview, type AuthConfig, type Course, type Me } from './api.ts';
 import { fmtAgo } from './util.ts';
 
 /** Shown instead of the app when nobody is signed in. */
@@ -48,7 +48,17 @@ export function SignIn({ message }: { message: string | null }) {
 
 export function Settings({ me, courses, onMe, onCourses }: { me: Me; courses: Course[]; onMe: (me: Me) => void; onCourses: (c: Course[]) => void }) {
   const [error, setError] = useState<string | null>(null);
-  const run = (action: Promise<unknown>) => action.then(() => setError(null), (e: Error) => setError(e.message));
+  // A failure is shown at the top of the page, read out, and brought into view. A lost session is handled by the app.
+  const run = (action: Promise<unknown>) =>
+    action.then(
+      () => setError(null),
+      (e) => {
+        const text = errorText(e);
+        if (!text) return;
+        setError(text);
+        requestAnimationFrame(() => document.querySelector('.settings .notice')?.scrollIntoView({ block: 'nearest' }));
+      },
+    );
 
   return (
     <div className="settings">

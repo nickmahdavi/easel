@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { announce } from './announce.ts';
+import { errorText } from './api.ts';
 
 // Help (SRS UI-1) and the first-use walkthrough (SRS UD-1). Both are written
 // from one list of screens, so what the walkthrough says and what Help says
@@ -138,11 +140,18 @@ export function Help({ section, signedOut }: { section: string | null; signedOut
 }
 
 /** The first-use walkthrough for one screen: a short stepped card above the screen's content. */
-export function Intro({ screen, onDone }: { screen: Screen; onDone: () => void }) {
+export function Intro({ screen, onDone }: { screen: Screen; onDone: () => Promise<unknown> }) {
   const topic = TOPICS.find((t) => t.id === topicFor[screen])!;
   const steps = topic.steps!;
   const [i, setI] = useState(0);
   const last = i === steps.length - 1;
+  const [problem, setProblem] = useState<string | null>(null);
+  // The card goes away when Easel has recorded that it was seen; if that fails it stays, and says why.
+  const finish = () =>
+    onDone().catch((e) => {
+      const text = errorText(e);
+      if (text) (setProblem(`Easel couldn't save that: ${text}. Try again.`), announce(`Easel couldn't save that: ${text}. Try again.`));
+    });
   return (
     <section className="intro" data-intro={screen} aria-label={`Introduction to ${topic.title}`}>
       <p className="intro-count">
@@ -150,14 +159,15 @@ export function Intro({ screen, onDone }: { screen: Screen; onDone: () => void }
       </p>
       <h2>{steps[i].title}</h2>
       <p aria-live="polite">{steps[i].text}</p>
+      {problem && <p className="notice">{problem}</p>}
       <div className="actions">
         {i > 0 && <button onClick={() => setI(i - 1)}>Back</button>}
         {last ? (
-          <button className="primary" onClick={onDone}>Done</button>
+          <button className="primary" onClick={finish}>Done</button>
         ) : (
           <button className="primary" onClick={() => setI(i + 1)}>Next</button>
         )}
-        {!last && <button onClick={onDone}>Skip</button>}
+        {!last && <button onClick={finish}>Skip</button>}
         <a href={helpHref(screen)}>More in Help</a>
       </div>
     </section>

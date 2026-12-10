@@ -106,11 +106,35 @@ export type AdminOverview = {
 
 /** Thrown when the server says nobody is signed in; the app shows the sign-in screen. */
 export class SignedOut extends Error {}
+/** Thrown when the request never reached Easel (no connection, or the server is not running). */
+export class Unreachable extends Error {}
+
+// The app registers here to be told when any request finds the session gone, so that
+// every screen returns to sign-in the same way and no caller has to handle it.
+let signedOutListener: (() => void) | null = null;
+export function onSignedOut(fn: () => void) {
+  signedOutListener = fn;
+  return () => {
+    if (signedOutListener === fn) signedOutListener = null;
+  };
+}
+
+/** What to tell the student about a failed request; null when the app is already returning them to sign-in. */
+export const errorText = (e: unknown): string | null => (e instanceof SignedOut ? null : e instanceof Error ? e.message : String(e));
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
-  if (res.status === 401) throw new SignedOut('Sign in to continue');
-  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? `Request failed (${res.status})`);
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new Unreachable('Easel can\u2019t be reached. Check your connection and try again');
+  }
+  // Under /auth/ a 401 is the answer to a sign-in attempt, not a lost session.
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    signedOutListener?.();
+    throw new SignedOut('Sign in to continue');
+  }
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? `Easel had a problem (${res.status})`);
   return res.json();
 }
 const get = <T,>(path: string) => request<T>(path);
