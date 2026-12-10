@@ -276,8 +276,10 @@ async function updateEvent(userId: number, id: number, body: any) {
     set.user_status = body.status;
   }
   if ('title' in body) {
+    // null: use what the sources say (discard the edit). Anything else must be a real title (SRS Extract.Scan.Validate).
     if (body.title !== null && typeof body.title !== 'string') throw new HttpError(400, 'title must be text');
-    set.user_title = body.title ? body.title.slice(0, 200) : null;
+    if (body.title !== null && !body.title.trim()) throw new HttpError(400, 'Enter a title');
+    set.user_title = body.title === null ? null : body.title.trim().slice(0, 200);
   }
   if ('date' in body) {
     if (body.date !== null && !isDate(body.date)) throw new HttpError(400, 'date must be YYYY-MM-DD');

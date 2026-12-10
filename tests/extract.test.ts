@@ -174,6 +174,9 @@ test('TC-EXT-09 [stand-in] invalid edits are refused by the server', async () =>
     [{ date: '2027-13-45' }, 'date must be YYYY-MM-DD'],
     [{ time: '25:00' }, 'time must be HH:MM'],
     [{ status: 'maybe' }, 'status must be confirmed, rejected or null'],
+    [{ title: '' }, 'Enter a title'], // steps 5 and 6: an empty title, or one of spaces only
+    [{ title: '   ' }, 'Enter a title'],
+    [{ title: '', date: null, time: null }, 'Enter a title'],
   ] as const) {
     const r = await a.post(`/api/events/${before.id}`, body);
     assert.equal(r.status, 400, JSON.stringify(body));
@@ -181,6 +184,12 @@ test('TC-EXT-09 [stand-in] invalid edits are refused by the server', async () =>
   }
   const after = one(await a.events(), EV.hw5);
   assert.deepEqual([after.title, after.date, after.time, after.user_status, after.edited], [before.title, before.date, before.time, null, false], 'step 4');
+
+  // Discarding an edit is its own request (title: null), and a title is stored without the spaces around it.
+  const edited = await a.post(`/api/events/${before.id}`, { title: '  Homework five  ' });
+  assert.deepEqual([edited.status, edited.body.title, edited.body.edited], [200, 'Homework five', true]);
+  const discarded = await a.post(`/api/events/${before.id}`, { title: null });
+  assert.deepEqual([discarded.status, discarded.body.title, discarded.body.edited], [200, before.title, false]);
 });
 
 test('TC-EXT-09 (extra) [stand-in] other malformed edits are refused with 400, not accepted and not a server error', async () => {
