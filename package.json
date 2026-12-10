@@ -21,7 +21,7 @@
     "refresh": "npm run -s sync && npm run -s convert && npm run -s reconcile",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\"",
-    "test:browser": "node --disable-warning=ExperimentalWarning --test \"tests/browser/*.browser.ts\"",
+    "test:browser": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/browser/reporter.ts --test-reporter-destination=tests/browser/results/summary.json \"tests/browser/*.browser.ts\"",
     "coverage": "c8 --reporter=text --reporter=html --reports-dir=coverage --include=\"src/**\" --all --src=src node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\""
   },
   "devDependencies": {
