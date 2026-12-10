@@ -22,6 +22,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { after, before } from 'node:test';
@@ -43,6 +44,8 @@ export const BLOB_DIR = resolve(DATA_DIR, 'blobs');
 
 /** Only when the owner explicitly allows spending: the real model reads the documents. */
 export const PAID = process.env.EASEL_TEST_PAID === '1';
+/** The host's key in tests that use the fake model. Not a real key. */
+export const FAKE_HOST_KEY = 'sk-ant-test-host-key-not-real-0000000000';
 /** Skip option for cases that need the real model. */
 export const paidOnly = PAID ? {} : { skip: 'needs the language model: set EASEL_TEST_PAID=1 (spends API credits)' };
 
@@ -227,12 +230,18 @@ function serverEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv
     EASEL_DATA_DIR: DATA_DIR,
     ...extra,
   };
-  if (PAID) {
+  // A model address on this machine is the dead address of TC-EXT-15 or the fake model below. Nothing sent
+  // there costs anything, so reading during a check may be switched on; the real key is never sent there.
+  const localModel = /^http:\/\/127\.0\.0\.1:\d+$/.test(extra.ANTHROPIC_BASE_URL ?? '');
+  if (localModel) {
+    env.ANTHROPIC_API_KEY = extra.ANTHROPIC_API_KEY || FAKE_HOST_KEY;
+    if (extra.EASEL_AUTO_EXTRACT !== '1') delete env.EASEL_AUTO_EXTRACT;
+  } else if (PAID) {
     env.EASEL_AUTO_EXTRACT = '1';
   } else {
     env.ANTHROPIC_API_KEY = '';
-    // The one sanctioned exception is the offline failure case, which points the SDK at a dead address.
-    if (!(extra.EASEL_AUTO_EXTRACT === '1' && extra.ANTHROPIC_BASE_URL === 'http://127.0.0.1:9')) delete env.EASEL_AUTO_EXTRACT;
+    delete env.EASEL_AUTO_EXTRACT;
+    delete env.ANTHROPIC_BASE_URL;
   }
   // Belt and braces: these must never be anything else.
   assert.ok(env.DATABASE_URL!.endsWith('/easel_test'));
@@ -511,3 +520,67 @@ export const toReview = (events: any[]) => events.filter((e) => e.needs_review);
 export const dateChangedTag = (e: any) => Boolean(e.changed_at) && (!e.viewed_at || e.changed_at > e.viewed_at);
 /** Bold "Updated" (a source was edited since last viewed). */
 export const updatedTag = (e: any) => dateChangedTag(e) || (Boolean(e.source_edited_at) && (!e.viewed_at || e.source_edited_at > e.viewed_at));
+
+// ---- Fake model
+
+export type FakeModel = {
+  /** Pass as ANTHROPIC_BASE_URL to ctx.restartServer, with EASEL_AUTO_EXTRACT: '1'. */
+  url: string;
+  /** The key each request was made with (x-api-key, or the bearer token), in order. */
+  keys: string[];
+  /** What to answer: the items for a prompt, or an HTTP status to fail with. Default: no items. */
+  answer: (prompt: string) => StandInItem[] | number;
+  close: () => Promise<void>;
+};
+
+/**
+ * A stand-in for the model provider's address: a local HTTP server that answers the Messages API
+ * the way the real one does, and records which key each request was made with. Unlike standIn()
+ * it exercises the app's own request, key choice, retry and failure handling. Costs nothing.
+ */
+export async function startFakeModel(): Promise<FakeModel> {
+  const fake: FakeModel = { url: '', keys: [], answer: () => [], close: async () => {} };
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      fake.keys.push(String(req.headers['x-api-key'] ?? String(req.headers.authorization ?? '').replace(/^Bearer /, '')));
+      const request = JSON.parse(body || '{}');
+      const prompt = JSON.stringify(request.messages ?? '');
+      const answer = fake.answer(prompt);
+      if (typeof answer === 'number') {
+        res.writeHead(answer, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'fake model: told to fail' } }));
+      }
+      const items = answer.map((g) => ({
+        title: g.title,
+        type: g.type ?? 'assignment',
+        date: g.date,
+        time: g.time ?? null,
+        end_time: g.end_time ?? null,
+        quote: g.quote ?? g.title,
+        confidence: g.confidence ?? 'high',
+        priority: g.priority ?? 'medium',
+        changes_earlier_date: g.changes_earlier_date ?? false,
+        note: g.note ?? null,
+      }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'msg_fake',
+          type: 'message',
+          role: 'assistant',
+          model: request.model ?? 'fake',
+          content: [{ type: 'text', text: JSON.stringify({ items }) }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 100, output_tokens: 20 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  fake.url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  fake.close = () => new Promise<void>((r) => server.close(() => r()));
+  return fake;
+}

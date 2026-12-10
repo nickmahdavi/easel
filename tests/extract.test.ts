@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { convert } from '../src/convert.ts';
 import {
-  ADMIN, type Browser, checkWithStandIn, compact, inOnePass, connectedState, easternToUtcStamp, EV, find, fixtureAnswers, one, PAID, paidOnly, postAnnouncement, reset, shownOnDates, signIn, standardState,
+  ADMIN, type Browser, checkWithStandIn, compact, inOnePass, connectedState, easternToUtcStamp, EV, find, fixtureAnswers, one, PAID, paidOnly, postAnnouncement, reset, shownOnDates, signIn, standardState, startFakeModel,
   STUDENT_A, suite, toReview, dateChangedTag,
 } from './helpers.ts';
 
@@ -401,9 +401,9 @@ test('TC-EXT-14 step 4: the number of documents read by the model', paidOnly, as
   assert.ok(overview.model_calls >= 3);
 });
 
-// TC-EXT-15 costs nothing (every request fails to connect) but needs EASEL_AUTO_EXTRACT=1 on the
-// server, which the author of this suite was told never to set. Run it with EASEL_TEST_OFFLINE_EXTRACT=1.
-const offline = process.env.EASEL_TEST_OFFLINE_EXTRACT === '1' && !PAID ? {} : { skip: 'needs EASEL_AUTO_EXTRACT=1 with the model address pointed at nothing: set EASEL_TEST_OFFLINE_EXTRACT=1 (free, about a minute)' };
+// TC-EXT-15 costs nothing: the model's address is pointed at a port nothing listens on, so every
+// request fails to connect and the three retries (2, 6 and 18 seconds) run for real. About 27 seconds.
+const offline = PAID ? { skip: 'not run with the real model' } : {};
 test('TC-EXT-15 steps 1-6: a failed extraction is retried and left pending', offline, async () => {
   const a = await standardState(ctx); // the fixture's own documents are answered from the stand-in cache
   await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_API_KEY: '' });
@@ -434,8 +434,34 @@ test('TC-EXT-15 steps 1-6: a failed extraction is retried and left pending', off
   void a;
 });
 
-test('TC-EXT-15 steps 7-8: the pending document is read at the next check', paidOnly, () => {
-  assert.fail('follows steps 1-6 with the real model; not written as an automatic test');
+test('TC-EXT-15 steps 7-8 [fake model]: the pending document is read at the next check', async () => {
+  // A local fake model refuses the Essay once (an error that is not retried, so no waiting), then answers.
+  const fake = await startFakeModel();
+  let refuse = true;
+  fake.answer = (prompt) => (!prompt.includes('The essay is due') ? [] : refuse ? 400 : [{ title: 'Essay', date: ctx.date(18) }]);
+  await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: fake.url });
+  try {
+    const a = await connectedState(ctx);
+    ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Essay', message: `<p>The essay is due ${ctx.plain(18)}.</p>` } });
+    assert.equal((await a.check()).error, null);
+    const pending = (await a.sources()).find((x) => x.title === 'Essay');
+    assert.equal(pending.extraction_pending, true, 'precondition (steps 1-6): the Essay is pending');
+    assert.equal(find(await a.events(), /essay/i).length, 0);
+
+    refuse = false; // step 7: the model answers again
+    const s = await a.check();
+    assert.equal(s.error, null, 'step 7');
+    const essay = one(await a.events(), /essay/i, 'step 8: the Essay date is shown');
+    assert.equal(essay.date, ctx.date(18), 'step 8');
+    const row = (await a.sources()).find((x) => x.title === 'Essay');
+    assert.equal(row.extraction_pending, false, 'step 8: the document is no longer marked');
+    const [run] = await ctx.sql`SELECT x.status, x.error FROM extraction_runs x JOIN revisions r ON r.id = x.revision_id JOIN sources s ON s.id = r.source_id WHERE s.title = 'Essay'`;
+    assert.equal(run.status, 'ok');
+    assert.equal(run.error, null);
+  } finally {
+    await ctx.restartServer();
+    await fake.close();
+  }
 });
 
 test('TC-EXT-16 step 1 (conversion only, src/convert.ts called directly): text is extracted from Word, PowerPoint, Excel and plain text', async () => {

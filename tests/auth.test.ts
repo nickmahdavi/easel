@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ADMIN, BASE, BLOB_DIR, Browser, connectedState, paidOnly, reset, signIn, standardState, STUDENT_A, STUDENT_B, suite, TOKEN_A, TOKEN_B, userId } from './helpers.ts';
+import { ADMIN, BASE, BLOB_DIR, Browser, connectedState, FAKE_HOST_KEY, reset, signIn, standardState, startFakeModel, STUDENT_A, STUDENT_B, suite, TOKEN_A, TOKEN_B, userId } from './helpers.ts';
 
 const ctx = suite();
 
@@ -229,9 +229,30 @@ test('TC-AUTH-11 steps 1-2: store a personal API key (a made-up key; no model re
   assert.ok(!saved.text.includes(key) && !(await a.get('/api/me')).text.includes(key), 'the key is not displayed');
 });
 
-test('TC-AUTH-11 steps 3-5: documents are read with the personal key', paidOnly, () => {
-  // Needs a real Anthropic key and the Anthropic console to see which key was charged. Manual.
-  assert.fail('manual: compare usage for the two keys in the Anthropic console');
+test('TC-AUTH-11 steps 3-5 [fake model]: documents are read with the personal key', async () => {
+  // The model's address is a local fake that records the key on each request (see startFakeModel),
+  // so "which key was charged" is observed directly instead of in the provider's console.
+  const fake = await startFakeModel();
+  await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: fake.url });
+  try {
+    await reset(ctx);
+    const a = await signIn(STUDENT_A);
+    const personal = 'sk-ant-test-personal-key-not-real-000000';
+    assert.equal((await a.post('/api/llm-key', { key: personal })).status, 200);
+    const s = await a.connectCanvas(TOKEN_A);
+    assert.equal(s.error, null);
+    assert.equal(s.unread, 0, 'step 3: the documents were read during the check');
+    assert.ok(fake.keys.length >= 3, `step 3: the model was asked (${fake.keys.length} requests)`);
+    assert.deepEqual([...new Set(fake.keys)], [personal], 'step 4: every request carried the personal key, none the host key');
+    const paidBy = await ctx.sql`SELECT DISTINCT own_key FROM extraction_cache WHERE user_id = ${await userId(ctx, STUDENT_A)}`;
+    assert.deepEqual(paidBy.map((r) => r.own_key), [true], 'step 5: the usage is recorded against the personal key');
+    const overview = await (await signIn(ADMIN)).json('/api/admin');
+    assert.equal(overview.host_input_tokens, 0, 'step 5: nothing charged to the host key');
+    assert.equal(overview.host_output_tokens, 0);
+  } finally {
+    await ctx.restartServer();
+    await fake.close();
+  }
 });
 
 test('TC-AUTH-12 steps 1-2: remove the personal API key', async () => {
@@ -245,8 +266,25 @@ test('TC-AUTH-12 steps 1-2: remove the personal API key', async () => {
   assert.equal(row.llm_key_enc, null);
 });
 
-test('TC-AUTH-12 steps 3-4: documents are read with the host key again', paidOnly, () => {
-  assert.fail('manual: compare usage for the two keys in the Anthropic console');
+test('TC-AUTH-12 steps 3-4 [fake model]: documents are read with the host key again', async () => {
+  const fake = await startFakeModel();
+  await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: fake.url });
+  try {
+    await reset(ctx);
+    const a = await signIn(STUDENT_A);
+    await a.post('/api/llm-key', { key: 'sk-ant-test-personal-key-not-real-000000' });
+    assert.equal((await a.post('/api/llm-key/remove')).body.has_llm_key, false);
+    const s = await a.connectCanvas(TOKEN_A);
+    assert.equal(s.error, null);
+    assert.equal(s.unread, 0, 'step 3: the documents were read during the check');
+    assert.ok(fake.keys.length >= 3);
+    assert.deepEqual([...new Set(fake.keys)], [FAKE_HOST_KEY], 'step 3: every request carried the host key');
+    const overview = await (await signIn(ADMIN)).json('/api/admin');
+    assert.ok(overview.host_input_tokens > 0 && overview.host_output_tokens > 0, 'step 4: the usage is charged to the host key');
+  } finally {
+    await ctx.restartServer();
+    await fake.close();
+  }
 });
 
 test('TC-AUTH-13 [stand-in] administrator overview (steps 1-4)', async () => {
