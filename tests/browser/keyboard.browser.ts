@@ -124,9 +124,18 @@ test('TC-INT-06 step 1 [stand-in] every Tab stop on every main screen has a visi
   rec('tab order by screen', order);
   rec('controls with no visible focus indicator', flat(noRing));
   rec('controls whose focus outline is cut off by a box around them', flat(clipped));
+  partlyClipped = flat(clipped).filter((c) => !/top\+bottom/.test(c));
   rec('controls that take focus while covered or off-screen', hidden);
   rec('visible controls Tab never reached', missed);
   assert.deepEqual({ noIndicator: flat(noRing), tabNeverReached: missed, focusedWhileHidden: hidden, outlineFullyCutOff: flat(clipped).filter((c) => /top\+bottom/.test(c)), firstStop }, { noIndicator: [], tabNeverReached: [], focusedWhileHidden: [], outlineFullyCutOff: [], firstStop: [] });
+});
+
+/** Filled by the walk above: focus outlines cut off on some side but not fully (those fail the walk itself). */
+let partlyClipped: string[] | null = null;
+
+test('TC-INT-06 step 2: no focus outline is cut off on any side', { todo: 'known defect: the focus outline of Dates list rows is cut off left and right by main.list-pane' }, () => {
+  assert.ok(partlyClipped, 'the tab walk did not finish, so there is nothing to judge');
+  assert.deepEqual(partlyClipped, []);
 });
 
 test('TC-INT-06 step 1: pictures of the focus indicator on a month item, the Month/List switch, a list row and the off-screen Back link', async () => {
