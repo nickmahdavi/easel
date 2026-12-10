@@ -34,6 +34,8 @@ export type Source = {
   first_seen_at: string;
   last_seen_at: string;
   extraction_pending: boolean;
+  /** Easel has given up reading this version; it is read again only if the document changes. */
+  extraction_failed?: boolean;
   revisions: Revision[];
   linksTo: Link[];
   linkedFrom: Link[];
@@ -101,6 +103,9 @@ export type AdminOverview = {
   model_calls: number;
   host_input_tokens: number;
   host_output_tokens: number;
+  /** Daily limit on tokens charged to the host's key (EASEL_HOST_DAILY_TOKENS); null when there is none. */
+  host_daily_limit?: number | null;
+  host_tokens_today?: number;
   users: { email: string; canvas_connected: boolean; canvas_error: string | null; own_llm_key: boolean; sources: number; events: number; extraction_failures: number; input_tokens: number; output_tokens: number; last_sync: string | null }[];
 };
 

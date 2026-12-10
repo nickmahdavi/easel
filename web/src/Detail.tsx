@@ -58,7 +58,9 @@ export function Detail({ id, pigment, backHref, linkTo }: Props) {
       )}
 
       {source.extraction_pending && (
-        <p className="notice warn">Easel couldn't read this for dates. It will try again the next time it checks Canvas.</p>
+        <p className="notice warn">
+          Easel couldn't read this for dates. {source.extraction_failed ? 'It has stopped trying, and will read it again if the document changes.' : 'It will try again the next time it checks Canvas.'}
+        </p>
       )}
 
       <Facts source={source} content={c} />

@@ -190,6 +190,12 @@ function Admin() {
       <p>
         {data.users.length} {data.users.length === 1 ? 'account' : 'accounts'}; {data.model_calls} documents read by the model so far. Easel's own key has been charged {data.host_input_tokens.toLocaleString()} input and{' '}
         {data.host_output_tokens.toLocaleString()} output tokens since usage started being recorded.
+        {data.host_daily_limit != null && (
+          <>
+            {' '}Today it has been charged {(data.host_tokens_today ?? 0).toLocaleString()} of a daily limit of {data.host_daily_limit.toLocaleString()} tokens
+            {(data.host_tokens_today ?? 0) >= data.host_daily_limit ? '; reading with this key has stopped until tomorrow (UTC).' : '.'}
+          </>
+        )}
       </p>
       <table className="admin">
         <thead>
