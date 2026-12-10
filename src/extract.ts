@@ -68,7 +68,8 @@ export function htmlToText(html: string): string {
     .replace(/<\/(td|th)>/gi, ' | ')
     .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, '')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    // A number that is not a character (out of range, or NUL, which the database cannot store) is left as written.
+    .replace(/&#(\d+);/g, (m, n) => (Number(n) >= 1 && Number(n) <= 0x10ffff ? String.fromCodePoint(Number(n)) : m))
     .replace(/&([a-z]+);/gi, (m, name) => ENTITIES[name.toLowerCase()] ?? m)
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n')
@@ -93,6 +94,8 @@ type Job = {
   chunks: string[];
 };
 type Skip = { revisionId: number; status: 'no_dates' | 'reference_document'; label: string };
+/** A revision whose text could not be prepared for reading. Recorded as failed; the others carry on. */
+type Broken = { revisionId: number; label: string; error: string };
 
 /** Split on page/slide markers, keep only pages that contain an explicit date, and pack them into chunks. */
 function fileChunks(text: string): string[] | 'too_many' {
@@ -119,7 +122,7 @@ function fileChunks(text: string): string[] | 'too_many' {
  * Every current revision of a user's that could hold dates and has not been dealt with at this version.
  * Pure: returns what to read and what to skip, writes nothing.
  */
-export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job[]; skips: Skip[] }> {
+export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job[]; skips: Skip[]; broken: Broken[] }> {
   const rows = await sql<any[]>`
     SELECT r.id AS revision_id, s.id AS source_id, s.kind, s.title, r.content, r.canvas_updated_at,
            -- For a source Canvas gives no time for (the syllabus), an edit Easel saw happen is dated by when it noticed.
@@ -139,38 +142,44 @@ export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job
 
   const jobs: Job[] = [];
   const skips: Skip[] = [];
+  const broken: Broken[] = [];
   for (const row of rows) {
     const c = row.content;
     const label = `${row.code}: ${row.title}`;
-    let chunks: string[];
-    if (row.kind === 'file') {
-      const result = fileChunks(row.file_text ?? '');
-      if (result === 'too_many') {
-        skips.push({ revisionId: row.revision_id, status: 'reference_document', label });
+    try {
+      let chunks: string[];
+      if (row.kind === 'file') {
+        const result = fileChunks(row.file_text ?? '');
+        if (result === 'too_many') {
+          skips.push({ revisionId: row.revision_id, status: 'reference_document', label });
+          continue;
+        }
+        chunks = result;
+      } else {
+        const text = htmlToText(c.description ?? c.message ?? c.body ?? '');
+        chunks = LOOSE_DATE.test(text) ? [text] : [];
+      }
+      if (!chunks.length) {
+        skips.push({ revisionId: row.revision_id, status: 'no_dates', label });
         continue;
       }
-      chunks = result;
-    } else {
-      const text = htmlToText(c.description ?? c.message ?? c.body ?? '');
-      chunks = LOOSE_DATE.test(text) ? [text] : [];
+      jobs.push({
+        revisionId: row.revision_id,
+        sourceId: row.source_id,
+        kind: row.kind,
+        title: row.title,
+        course: `${row.code}: ${row.name}`,
+        term: row.term ?? 'unknown',
+        timeZone: row.time_zone,
+        posted: c.posted_at ?? row.canvas_updated_at ?? row.noticed_at ?? null,
+        chunks,
+      });
+    } catch (err) {
+      // One source that cannot be turned into text must not stop the account's other documents.
+      broken.push({ revisionId: row.revision_id, label, error: (err as Error).message.slice(0, 500) });
     }
-    if (!chunks.length) {
-      skips.push({ revisionId: row.revision_id, status: 'no_dates', label });
-      continue;
-    }
-    jobs.push({
-      revisionId: row.revision_id,
-      sourceId: row.source_id,
-      kind: row.kind,
-      title: row.title,
-      course: `${row.code}: ${row.name}`,
-      term: row.term ?? 'unknown',
-      timeZone: row.time_zone,
-      posted: c.posted_at ?? row.canvas_updated_at ?? row.noticed_at ?? null,
-      chunks,
-    });
   }
-  return { jobs, skips };
+  return { jobs, skips, broken };
 }
 
 const KIND_WORD: Record<string, string> = { syllabus: 'the course syllabus page', assignment: 'an assignment description', announcement: 'an announcement', discussion: 'a discussion post', page: 'a course page', file: 'an uploaded file' };
@@ -310,10 +319,17 @@ async function apiKeyFor(sql: Sql, userId: number): Promise<string | undefined> 
 
 export async function extractAll(sql: Sql, userId: number, opts: { limit?: number; cachedOnly?: boolean; log?: (line: string) => void } = {}) {
   const log = opts.log ?? console.log;
-  const { jobs: all, skips } = await pendingJobs(sql, userId);
+  const { jobs: all, skips, broken } = await pendingJobs(sql, userId);
   const jobs = opts.limit ? all.slice(0, opts.limit) : all;
   for (const s of skips) {
     await sql`INSERT INTO extraction_runs (revision_id, version, status) VALUES (${s.revisionId}, ${EXTRACTOR_VERSION}, ${s.status}) ON CONFLICT DO NOTHING`;
+  }
+  for (const b of broken) {
+    // Preparing the same text again would fail the same way, so this is not tried again until the document changes.
+    console.error(`could not prepare revision ${b.revisionId} (${b.label}) for reading: ${b.error}`);
+    await sql`
+      INSERT INTO extraction_runs (revision_id, version, status, error, attempts) VALUES (${b.revisionId}, ${EXTRACTOR_VERSION}, 'failed', ${b.error}, 1)
+      ON CONFLICT (revision_id, version) DO UPDATE SET status = 'failed', error = excluded.error, attempts = extraction_runs.attempts + 1, ran_at = now()`;
   }
 
   // The client is built only if something is not in the cache, so a fully cached run needs no key.

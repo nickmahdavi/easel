@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connectedState, reset, signIn, sleep, STUDENT_A, suite, TOKEN_A, userId } from './helpers.ts';
+import { htmlToText } from '../src/extract.ts';
+import { checkWithStandIn, connectedState, one, reset, signIn, sleep, STUDENT_A, suite, TOKEN_A, userId } from './helpers.ts';
 
 const ctx = suite();
 
@@ -270,4 +271,17 @@ test('TC-ING (extra) a Canvas outage is retried, and one that lasts is reported 
   assert.equal((await a.events()).length, 4);
   assert.equal((await a.json('/api/me')).canvas_error, null, 'an outage is not reported as a rejected token');
   assert.equal(await userId(ctx, STUDENT_A) > 0, true);
+});
+
+test('(extra) [stand-in] a post with a character number that is not a character does not stop the check', async () => {
+  // The conversion itself: real character numbers become characters, impossible ones stay as written.
+  assert.equal(htmlToText('<p>A &#38; B &#8212; C &#99999999; D &#0; E &#1114112; F</p>'), 'A & B \u2014 C &#99999999; D &#0; E &#1114112; F');
+
+  const a = await connectedState(ctx);
+  ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Odd characters', message: `<p>Quiz 2 &#99999999; is on ${ctx.plain(12)}.</p>` } });
+  ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Ordinary', message: `<p>Quiz 3 is on ${ctx.plain(13)}.</p>` } });
+  await checkWithStandIn(ctx, a, { 'Odd characters': [{ title: 'Quiz 2', date: ctx.date(12) }], Ordinary: [{ title: 'Quiz 3', date: ctx.date(13) }] });
+  const events = await a.events();
+  assert.equal(one(events, /quiz 2/i).date, ctx.date(12), 'the post with the odd character is read');
+  assert.equal(one(events, /quiz 3/i).date, ctx.date(13), 'and so is the one posted with it');
 });
