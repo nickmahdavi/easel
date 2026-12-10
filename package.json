@@ -19,6 +19,7 @@
     "reconcile": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts reconcile",
     "status": "node --env-file=.env --disable-warning=ExperimentalWarning src/cli.ts status",
     "refresh": "npm run -s sync && npm run -s convert && npm run -s reconcile",
+    "demo": "node --disable-warning=ExperimentalWarning demo/run.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\"",
     "test:browser": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/browser/reporter.ts --test-reporter-destination=tests/browser/results/summary.json \"tests/browser/*.browser.ts\"",
