@@ -285,3 +285,15 @@ test('(extra) [stand-in] a post with a character number that is not a character 
   assert.equal(one(events, /quiz 2/i).date, ctx.date(12), 'the post with the odd character is read');
   assert.equal(one(events, /quiz 3/i).date, ctx.date(13), 'and so is the one posted with it');
 });
+
+test('(extra) asking for a check several times at once starts one check', async () => {
+  const a = await connectedState(ctx);
+  const [{ n: before }] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sync_runs`;
+  const answers = await Promise.all(Array.from({ length: 6 }, () => a.post('/api/sync')));
+  assert.ok(answers.every((r) => r.status === 200 && r.body.running === true), 'each request is told a check is running');
+  assert.equal((await a.waitSync()).error, null);
+  await sleep(300); // long enough for a second check to have started, had one been allowed
+  const [{ n: after }] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sync_runs`;
+  assert.equal(after - before, 1, 'one check ran');
+  assert.equal((await a.json('/api/sync')).running, false);
+});

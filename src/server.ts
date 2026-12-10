@@ -70,13 +70,22 @@ async function canvasFor(userId: number): Promise<Canvas | null> {
 
 async function startSync(userId: number): Promise<void> {
   if (syncing.has(userId)) return;
-  const canvas = await canvasFor(userId);
+  // Marked as running before anything is awaited, so a second request arriving meanwhile
+  // (a double click, or the schedule and the button together) finds the check already under way.
+  const state = { step: null as string | null };
+  syncing.set(userId, state);
+  let canvas: Canvas | null;
+  try {
+    canvas = await canvasFor(userId);
+  } catch (err) {
+    syncing.delete(userId);
+    throw err;
+  }
   if (!canvas) {
+    syncing.delete(userId);
     syncErrors.set(userId, 'Connect your Canvas account first.');
     return;
   }
-  const state = { step: null as string | null };
-  syncing.set(userId, state);
   syncErrors.delete(userId);
   runPipeline(sql, userId, canvas, (step) => (state.step = step))
     .then(() => sql`UPDATE users SET canvas_error = NULL WHERE id = ${userId}`)
