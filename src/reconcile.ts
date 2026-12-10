@@ -129,8 +129,9 @@ async function candidates(sql: Sql, userId: number): Promise<Candidate[]> {
   }
 
   // Extractions count from the newest revision of each source that has been read. Usually that
-  // is the current revision. While an edited document waits to be read (or a read has failed),
-  // what its previous version said stands, so its dates do not vanish from the calendar.
+  // is the current revision. While an edited document waits to be read (or a read has failed,
+  // for now or for good), what its previous version said stands, so its dates do not vanish
+  // from the calendar.
   const extracted = await sql<any[]>`
     SELECT x.*, s.course_id, c.code, r.content, r.canvas_updated_at, r.fetched_at,
            NOT EXISTS (SELECT 1 FROM revisions o WHERE o.source_id = s.id AND o.id < r.id) AS first_revision,
@@ -138,7 +139,7 @@ async function candidates(sql: Sql, userId: number): Promise<Candidate[]> {
     FROM extractions x
     JOIN sources s ON s.id = x.source_id AND s.deleted_at IS NULL
      AND x.revision_id = (SELECT max(er.revision_id) FROM extraction_runs er JOIN revisions r2 ON r2.id = er.revision_id
-                          WHERE r2.source_id = s.id AND er.status <> 'pending')
+                          WHERE r2.source_id = s.id AND er.status NOT IN ('pending', 'failed'))
     JOIN courses c ON c.id = s.course_id AND c.enabled
     JOIN revisions r ON r.id = x.revision_id
     WHERE s.user_id = ${userId}

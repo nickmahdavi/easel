@@ -418,7 +418,7 @@ test('TC-EXT-15 steps 1-6: a failed extraction is retried and left pending', off
     const took = Date.now() - started;
     assert.equal(s.error, null, 'step 1: the check finishes');
     assert.ok(took > 24_000 && took < 60_000, `step 2: retries after 2, 6 and 18 seconds; the check took ${took} ms`);
-    assert.match(ctx.serverLog(), /extraction failed for revision \d+ \(Essay\): /, 'step 2');
+    assert.match(ctx.serverLog(), /extraction failed for revision \d+ \(Essay\), attempt 1: /, 'step 2');
     const events = await b.events();
     assert.equal(find(events, /essay/i).length, 0, 'step 3');
     assert.equal(events.length, eventsBefore, 'step 3: earlier dates are still shown');
@@ -458,6 +458,80 @@ test('TC-EXT-15 steps 7-8 [fake model]: the pending document is read at the next
     const [run] = await ctx.sql`SELECT x.status, x.error FROM extraction_runs x JOIN revisions r ON r.id = x.revision_id JOIN sources s ON s.id = r.source_id WHERE s.title = 'Essay'`;
     assert.equal(run.status, 'ok');
     assert.equal(run.error, null);
+  } finally {
+    await ctx.restartServer();
+    await fake.close();
+  }
+});
+
+test('TC-EXT-15 (extra) [fake model]: a document that keeps failing is tried four times with growing waits, then left alone until it changes', async () => {
+  const fake = await startFakeModel();
+  let essayRequests = 0;
+  fake.answer = (prompt) => (prompt.includes('The essay is due') ? (essayRequests++, 400) : []);
+  await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: fake.url });
+  const run = async () => (await ctx.sql`SELECT x.status, x.attempts, x.error FROM extraction_runs x JOIN revisions r ON r.id = x.revision_id JOIN sources s ON s.id = r.source_id AND s.current_revision_id = r.id WHERE s.title = 'Essay'`)[0];
+  const age = (minutes: number) => ctx.sql`UPDATE extraction_runs x SET ran_at = now() - make_interval(mins => ${minutes}) FROM revisions r JOIN sources s ON s.id = r.source_id WHERE r.id = x.revision_id AND s.title = 'Essay'`;
+  try {
+    const a = await connectedState(ctx);
+    const id = ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Essay', message: `<p>The essay is due ${ctx.plain(18)}.</p>` } }).id;
+
+    await a.check();
+    assert.deepEqual([essayRequests, (await run()).status, (await run()).attempts], [1, 'pending', 1], 'first failure: pending');
+    await a.check();
+    assert.deepEqual([essayRequests, (await run()).attempts], [2, 2], 'the next check tries again at once');
+    await a.check();
+    assert.equal(essayRequests, 2, 'after two failures the next check does not ask again: an hour must pass');
+    assert.equal((await a.json('/api/sync')).unread, 1, 'it still counts as unread while it will be tried again');
+    await age(61);
+    await a.check();
+    assert.deepEqual([essayRequests, (await run()).status, (await run()).attempts], [3, 'pending', 3], 'tried again after an hour');
+    await age(61);
+    await a.check();
+    assert.equal(essayRequests, 3, 'after three failures an hour is not enough: four hours must pass');
+    await age(241);
+    await a.check();
+    assert.deepEqual([essayRequests, (await run()).status, (await run()).attempts], [4, 'failed', 4], 'the fourth failure is the last');
+    assert.match(ctx.serverLog(), /extraction failed for revision \d+ \(Essay\), attempt 4, will not be tried again/);
+
+    await age(100_000);
+    await a.check();
+    assert.equal(essayRequests, 4, 'it is never sent again as it stands');
+    const row = (await a.sources()).find((x) => x.title === 'Essay');
+    assert.equal(row.extraction_pending, true, 'the document is still marked as not read');
+    assert.equal(row.extraction_failed, true);
+    assert.equal((await a.json(`/api/sources/${row.id}`)).extraction_failed, true);
+    assert.equal((await a.json('/api/sync')).unread, 0, 'it no longer counts as waiting to be read');
+
+    // The teacher edits it: a new version is a new document as far as reading goes.
+    fake.answer = (prompt) => (prompt.includes('The essay is due') ? (essayRequests++, [{ title: 'Essay', date: ctx.date(19) }]) : []);
+    ctx.mock.control({ op: 'update', kind: 'announcement', id, fields: { message: `<p>The essay is due ${ctx.plain(19)}. Typed, please.</p>` } });
+    await a.check();
+    assert.equal(essayRequests, 5, 'the changed document is read');
+    assert.equal(one(await a.events(), /essay/i).date, ctx.date(19));
+    assert.equal((await a.sources()).find((x) => x.title === 'Essay').extraction_pending, false);
+  } finally {
+    await ctx.restartServer();
+    await fake.close();
+  }
+});
+
+test('TC-EXT-15 (extra) [fake model]: an answer cut off or declined is not asked for again', async () => {
+  const fake = await startFakeModel();
+  const asked = { Essay: 0, Report: 0 };
+  fake.answer = (prompt) => (prompt.includes('The essay is due') ? (asked.Essay++, 'max_tokens') : prompt.includes('The report is due') ? (asked.Report++, 'refusal') : []);
+  await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: fake.url });
+  try {
+    const a = await connectedState(ctx);
+    ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Essay', message: `<p>The essay is due ${ctx.plain(18)}.</p>` } });
+    ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'Report', message: `<p>The report is due ${ctx.plain(19)}.</p>` } });
+    assert.equal((await a.check()).error, null);
+    assert.equal((await a.check()).error, null);
+    assert.deepEqual(asked, { Essay: 1, Report: 1 }, 'each was sent once, and not again at the second check');
+    const runs = await ctx.sql`SELECT s.title, x.status, x.error FROM extraction_runs x JOIN revisions r ON r.id = x.revision_id JOIN sources s ON s.id = r.source_id WHERE s.title IN ('Essay', 'Report') ORDER BY s.title`;
+    assert.deepEqual(runs.map((r) => [r.title, r.status]), [['Essay', 'failed'], ['Report', 'failed']]);
+    assert.match(runs[0].error, /cut off/);
+    assert.match(runs[1].error, /declined/);
+    assert.ok((await a.sources()).filter((x) => x.extraction_failed).length === 2);
   } finally {
     await ctx.restartServer();
     await fake.close();

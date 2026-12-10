@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS extraction_cache (
 CREATE TABLE IF NOT EXISTS extraction_runs (
   revision_id integer NOT NULL REFERENCES revisions(id) ON DELETE CASCADE,
   version     integer NOT NULL,
-  status      text NOT NULL,               -- ok | no_dates | reference_document | pending (failed; retried at the next run)
+  status      text NOT NULL,               -- ok | no_dates | reference_document | pending (a read failed; tried again later) | failed (given up)
   model       text,
   ran_at      timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (revision_id, version)
@@ -205,7 +205,8 @@ CREATE TABLE IF NOT EXISTS event_keys (
 INSERT INTO event_keys (key, event_id) SELECT key, event_id FROM event_evidence ON CONFLICT DO NOTHING;
 
 -- Added after the first multi-user schema; ALTERs keep existing databases in step.
-ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS error text;            -- why the last attempt failed (status = pending)
+ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS error text;            -- why the last attempt failed (status = pending or failed)
+ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0; -- failed reads so far; at extract.ts MAX_ATTEMPTS the status becomes failed
 ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS prompt_hashes text[];  -- the cache rows this revision's answer came from
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS input_tokens integer;
 ALTER TABLE extraction_cache ADD COLUMN IF NOT EXISTS output_tokens integer;

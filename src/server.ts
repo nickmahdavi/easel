@@ -90,10 +90,12 @@ async function startSync(userId: number): Promise<void> {
 }
 
 /**
- * Sources whose current version the model has not read. A plain count: every check records
- * the documents that need no reading, so what is left without a record is waiting for a paid
- * read or has failed. (Deciding it from the text itself, as extraction does, is too slow for
- * a status the browser polls.)
+ * Sources whose current version the model has not read but still may. A plain count: every
+ * check records the documents that need no reading, so what is left without a record is
+ * waiting for a paid read, and `pending` is a failed read that will be tried again. A read
+ * that has `failed` for good is not counted: nothing more will happen to it, and its own page
+ * says so. (Deciding it from the text itself, as extraction does, is too slow for a status
+ * the browser polls.)
  */
 async function unreadCount(userId: number): Promise<number> {
   const [row] = await sql<{ n: number }[]>`
@@ -178,7 +180,8 @@ async function sources(userId: number, courseId: number) {
   const rows = await sql<any[]>`
     SELECT s.id, s.key, s.kind, s.title, s.html_url, s.state, s.deleted_at, s.first_seen_at, r.content, r.blob_sha,
            (SELECT count(*)::int FROM revisions x WHERE x.source_id = s.id) AS revisions,
-           (x.status = 'pending') AS extraction_pending
+           -- pending: a read failed and will be tried again. failed: Easel has given up on this version.
+           (x.status IN ('pending', 'failed')) AS extraction_pending, (x.status = 'failed') AS extraction_failed
     FROM sources s JOIN revisions r ON r.id = s.current_revision_id
     LEFT JOIN extraction_runs x ON x.revision_id = r.id AND x.version = ${EXTRACTOR_VERSION}
     WHERE s.user_id = ${userId} AND s.course_id = ${courseId}`;
@@ -206,7 +209,7 @@ async function source(userId: number, id: number) {
   const linkedFrom = await sql`
     SELECT f.id, f.key, f.kind, f.title, f.deleted_at FROM refs JOIN sources f ON f.key = refs.from_key AND f.user_id = refs.user_id
     WHERE refs.user_id = ${userId} AND refs.to_key = ${s.key} ORDER BY f.title`;
-  return { ...s, extraction_pending: run?.status === 'pending', revisions, linksTo, linkedFrom };
+  return { ...s, extraction_pending: run?.status === 'pending' || run?.status === 'failed', extraction_failed: run?.status === 'failed', revisions, linksTo, linkedFrom };
 }
 
 /** Everything that happened after a course's first sync: edits, additions, removals. */
@@ -321,7 +324,7 @@ async function adminOverview() {
            (SELECT count(*)::int FROM sources s WHERE s.user_id = u.id) AS sources,
            (SELECT count(*)::int FROM events e WHERE e.user_id = u.id AND NOT e.gone) AS events,
            (SELECT count(*)::int FROM extraction_runs x JOIN revisions r ON r.id = x.revision_id JOIN sources s ON s.id = r.source_id
-             WHERE s.user_id = u.id AND x.status = 'pending') AS extraction_failures,
+             WHERE s.user_id = u.id AND r.id = s.current_revision_id AND x.status IN ('pending', 'failed')) AS extraction_failures,
            (SELECT coalesce(sum(c.input_tokens), 0)::int FROM extraction_cache c WHERE c.user_id = u.id) AS input_tokens,
            (SELECT coalesce(sum(c.output_tokens), 0)::int FROM extraction_cache c WHERE c.user_id = u.id) AS output_tokens,
            (SELECT max(finished_at) FROM sync_runs y WHERE y.user_id = u.id) AS last_sync

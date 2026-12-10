@@ -18,6 +18,14 @@ const MAX_DATE_PAGES = 15;
 const CONCURRENCY = 4;
 /** SRS SI-1.3: a failed request is retried up to 3 times with increasing delays. */
 const RETRY_DELAYS_MS = [2_000, 6_000, 18_000];
+/**
+ * A document whose read failed is tried again at later checks (SRS 3.3.2), but not for ever:
+ * after this many failed checks it is recorded as `failed` and left alone until the document
+ * changes or EXTRACTOR_VERSION is bumped.
+ */
+export const MAX_ATTEMPTS = 4;
+/** Minutes to wait before the next attempt, by the number of attempts made so far. */
+const RETRY_WAIT_MINUTES = [0, 0, 60, 240];
 
 const Item = z.object({
   title: z.string().describe('Short name of the event as a student would call it, e.g. "Midterm 1" or "Homework 3". No course code, no date.'),
@@ -32,6 +40,7 @@ const Item = z.object({
   note: z.string().nullable().describe('One sentence on why confidence is not high, else null'),
 });
 const Output = z.object({ items: z.array(Item) });
+const OUTPUT_FORMAT = betaZodOutputFormat(Output);
 export type ExtractedItem = z.infer<typeof Item>;
 
 const SYSTEM = `You read material from a university course and list the dated things a student must do or attend.
@@ -122,7 +131,10 @@ export async function pendingJobs(sql: Sql, userId: number): Promise<{ jobs: Job
     LEFT JOIN texts t ON t.blob_sha = r.blob_sha
     WHERE s.user_id = ${userId} AND s.deleted_at IS NULL
       AND s.kind IN ('syllabus', 'assignment', 'announcement', 'discussion', 'page', 'file')
-      AND NOT EXISTS (SELECT 1 FROM extraction_runs x WHERE x.revision_id = r.id AND x.version = ${EXTRACTOR_VERSION} AND x.status <> 'pending')
+      -- not dealt with yet: no record, or a failed read that is due another attempt
+      AND NOT EXISTS (
+        SELECT 1 FROM extraction_runs x WHERE x.revision_id = r.id AND x.version = ${EXTRACTOR_VERSION}
+          AND (x.status <> 'pending' OR x.ran_at + make_interval(mins => CASE WHEN x.attempts <= 1 THEN ${RETRY_WAIT_MINUTES[1]}::int WHEN x.attempts = 2 THEN ${RETRY_WAIT_MINUTES[2]}::int ELSE ${RETRY_WAIT_MINUTES[3]}::int END) > now()))
     ORDER BY r.id`;
 
   const jobs: Job[] = [];
@@ -196,6 +208,8 @@ function clean(items: ExtractedItem[]): ExtractedItem[] {
 
 /** The answer is not in the cache and this run may not call the model. Not a failure. */
 class NotCached extends Error {}
+/** The model answered, but in a way that asking again will not change. The document is not sent again. */
+class WillNotRetry extends Error {}
 
 type Payer = { userId: number; ownKey: boolean };
 
@@ -203,12 +217,14 @@ type Payer = { userId: number; ownKey: boolean };
 async function ask(client: Anthropic, job: Job, part: number) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await client.beta.messages.parse({
+      // `create`, not the SDK's `parse` helper: that one throws on JSON it cannot parse before the
+      // stop reason can be looked at, which is exactly what a response cut off at max_tokens is.
+      return await client.beta.messages.create({
         model: MODEL,
         max_tokens: 16000,
         system: SYSTEM,
         messages: [{ role: 'user', content: prompt(job, job.chunks[part], part) }],
-        output_config: { effort: 'medium', format: betaZodOutputFormat(Output) },
+        output_config: { effort: 'medium', format: OUTPUT_FORMAT },
         // If the model declines a request, the API retries it on a fallback model in the same call.
         betas: ['server-side-fallback-2026-07-01'],
         fallbacks: 'default',
@@ -234,10 +250,16 @@ async function extractChunk(sql: Sql, client: () => Anthropic, job: Job, part: n
   usage.requests++;
   usage.input += response.usage.input_tokens;
   usage.output += response.usage.output_tokens;
-  if (response.stop_reason === 'refusal') throw new Error(`model declined (${response.stop_details?.category ?? 'no category'})`);
-  if (response.stop_reason === 'max_tokens') throw new Error('response was cut off at max_tokens');
-  if (!response.parsed_output) throw new Error('response did not match the schema');
-  const items = clean(response.parsed_output.items);
+  if (response.stop_reason === 'refusal') throw new WillNotRetry(`model declined (${response.stop_details?.category ?? 'no category'})`);
+  if (response.stop_reason === 'max_tokens') throw new WillNotRetry('response was cut off at max_tokens');
+  const text = response.content.find((block) => block.type === 'text')?.text;
+  let parsed: z.infer<typeof Output>;
+  try {
+    parsed = OUTPUT_FORMAT.parse(text ?? '');
+  } catch {
+    throw new Error('response did not match the schema');
+  }
+  const items = clean(parsed.items);
   await sql`
     INSERT INTO extraction_cache (prompt_hash, version, model, items, input_tokens, output_tokens, user_id, own_key)
     VALUES (${hash}, ${EXTRACTOR_VERSION}, ${MODEL}, ${sql.json(items as any)}, ${response.usage.input_tokens}, ${response.usage.output_tokens}, ${payer.userId}, ${payer.ownKey})
@@ -293,12 +315,19 @@ export async function extractAll(sql: Sql, userId: number, opts: { limit?: numbe
         return;
       }
       failed++;
-      // SRS 3.3.2: mark the document Extraction Pending, log the failure, retry on the next cycle.
+      // SRS 3.3.2: mark the document Extraction Pending, log the failure, retry on a later cycle.
+      // Not for ever: MAX_ATTEMPTS failed checks, or an answer that asking again cannot change, and it is `failed`.
       const message = (err as Error).message.slice(0, 500);
-      console.error(`extraction failed for revision ${job.revisionId} (${job.title}): ${message}`);
-      await sql`
-        INSERT INTO extraction_runs (revision_id, version, status, error) VALUES (${job.revisionId}, ${EXTRACTOR_VERSION}, 'pending', ${message})
-        ON CONFLICT (revision_id, version) DO UPDATE SET status = 'pending', error = excluded.error, ran_at = now()`;
+      const [run] = await sql<{ status: string; attempts: number }[]>`
+        INSERT INTO extraction_runs (revision_id, version, status, error, attempts)
+        VALUES (${job.revisionId}, ${EXTRACTOR_VERSION}, ${err instanceof WillNotRetry || MAX_ATTEMPTS <= 1 ? 'failed' : 'pending'}, ${message}, 1)
+        ON CONFLICT (revision_id, version) DO UPDATE SET
+          attempts = extraction_runs.attempts + 1,
+          status = CASE WHEN ${err instanceof WillNotRetry} OR extraction_runs.attempts + 1 >= ${MAX_ATTEMPTS} THEN 'failed' ELSE 'pending' END,
+          error = excluded.error, ran_at = now()
+        RETURNING status, attempts`;
+      const gaveUp = run.status === 'failed';
+      console.error(`extraction failed for revision ${job.revisionId} (${job.title}), attempt ${run.attempts}${gaveUp ? ', will not be tried again' : ''}: ${message}`);
       log(`  FAILED  ${job.course.split(':')[0]}  ${job.kind}  ${job.title}: ${message}`);
     }
   }

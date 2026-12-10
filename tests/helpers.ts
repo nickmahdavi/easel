@@ -528,8 +528,8 @@ export type FakeModel = {
   url: string;
   /** The key each request was made with (x-api-key, or the bearer token), in order. */
   keys: string[];
-  /** What to answer: the items for a prompt, or an HTTP status to fail with. Default: no items. */
-  answer: (prompt: string) => StandInItem[] | number;
+  /** What to answer: the items for a prompt, an HTTP status to fail with, or a way of stopping without an answer. Default: no items. */
+  answer: (prompt: string) => StandInItem[] | number | 'max_tokens' | 'refusal';
   close: () => Promise<void>;
 };
 
@@ -551,6 +551,11 @@ export async function startFakeModel(): Promise<FakeModel> {
       if (typeof answer === 'number') {
         res.writeHead(answer, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'fake model: told to fail' } }));
+      }
+      if (answer === 'max_tokens' || answer === 'refusal') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        const content = answer === 'max_tokens' ? [{ type: 'text', text: '{"items": [{"title": "Cut o' }] : [];
+        return res.end(JSON.stringify({ id: 'msg_fake', type: 'message', role: 'assistant', model: request.model ?? 'fake', content, stop_reason: answer, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }));
       }
       const items = answer.map((g) => ({
         title: g.title,
