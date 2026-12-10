@@ -201,21 +201,39 @@ test('TC-ING-09 files that cannot be stored are explained (a fixture file is tur
 test('TC-ING-10 switch a course off and on', async () => {
   const a = await connectedState(ctx);
   const course = await a.course();
+  const before = await a.events();
+  assert.equal(before.length, 4);
+  // One date the student has confirmed: it must leave with the rest, and come back confirmed.
+  const confirmed = before[0];
+  assert.equal((await a.post(`/api/events/${confirmed.id}`, { status: 'confirmed' })).status, 200);
+  assert.ok((await a.feed()).events.length > 0, 'precondition: the feed has the course\'s dates');
+
   const off = await a.post(`/api/courses/${course.id}`, { enabled: false });
   assert.equal(off.status, 200);
   assert.equal(off.body.find((c: any) => c.id === course.id).enabled, false, 'step 1');
+  assert.deepEqual(await a.events(), [], 'step 1: its dates leave Dates at once, the confirmed one included');
+  assert.equal((await a.feed()).events.length, 0, 'step 1: and the calendar feed');
+  assert.equal((await a.get(`/api/events/${confirmed.id}`)).status, 404);
 
   ctx.mock.control({ op: 'add', kind: 'announcement', fields: { title: 'While off', message: '<p>No dates here.</p>' } });
   assert.equal((await a.check()).error, null, 'step 2');
   assert.ok(!(await a.json('/api/changes')).some((c: any) => c.title === 'While off'), 'step 2');
   assert.ok(!(await a.sources()).some((s) => s.title === 'While off'), 'a switched-off course is not read');
   assert.deepEqual(await a.events(), [], 'dates of a switched-off course are not shown');
+  assert.equal((await a.feed()).events.length, 0, 'step 4: nor are they in the feed after a check');
+  assert.equal((await ctx.sql`SELECT 1 FROM events`).length, 4, 'nothing was deleted (Ingest.Course.Retain)');
 
   await a.post(`/api/courses/${course.id}`, { enabled: true });
+  const back = await a.events();
+  assert.deepEqual(back.map((e) => e.id).sort(), before.map((e) => e.id).sort(), 'step 3: the same dates are back as soon as it is switched on');
+  assert.equal(back.find((e) => e.id === confirmed.id).user_status, 'confirmed', 'the student\'s decision was kept');
+  assert.ok(back.every((e) => e.sources > 0), 'each still lists its sources');
+  assert.ok((await a.feed()).events.length > 0, 'and they are in the feed again');
+
   assert.equal((await a.check()).error, null, 'step 3');
   assert.equal((await a.course()).enabled, true);
   assert.ok((await a.sources()).some((s) => s.title === 'While off' && s.kind === 'announcement'), 'step 3');
-  assert.equal((await a.events()).length, 4, 'the dates are back');
+  assert.equal((await a.events()).length, 4, 'the dates are still there after the next check');
 });
 
 test('TC-ING-11 a rejected Canvas token is reported (steps 1-3)', async () => {

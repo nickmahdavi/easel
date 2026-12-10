@@ -223,14 +223,17 @@ export async function reconcile(sql: Sql, userId: number) {
     // Existing events, and which statement was attached to which last time.
     const events = new Map<number, Event>();
     const before = new Map<number, { title: string; date: string; time: string | null; end_time: string | null }>();
-    for (const e of await tx<any[]>`SELECT id, course_id, title, date, time, end_time FROM events WHERE user_id = ${userId}`) {
+    // Events of a switched-off course are left exactly as they are, evidence included, so they
+    // are whole again the moment the course is switched back on.
+    for (const e of await tx<any[]>`
+      SELECT e.id, e.course_id, e.title, e.date, e.time, e.end_time FROM events e JOIN courses c ON c.id = e.course_id AND c.enabled WHERE e.user_id = ${userId}`) {
       events.set(e.id, { id: e.id, courseId: e.course_id, evidence: [], norm: normalize(e.title, codes.get(e.course_id) ?? ''), date: e.date });
       before.set(e.id, e);
     }
     const previous = new Map(
       (await tx<{ key: string; event_id: number }[]>`SELECT k.key, k.event_id FROM event_keys k JOIN events e ON e.id = k.event_id WHERE e.user_id = ${userId}`).map((r) => [r.key, r.event_id]),
     );
-    await tx`DELETE FROM event_evidence WHERE event_id IN (SELECT id FROM events WHERE user_id = ${userId})`;
+    await tx`DELETE FROM event_evidence WHERE event_id IN (SELECT e.id FROM events e JOIN courses c ON c.id = e.course_id AND c.enabled WHERE e.user_id = ${userId})`;
 
     let created = 0;
     const createdNow = new Set<number>();

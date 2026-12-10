@@ -220,6 +220,9 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS intro_seen text[] NOT NULL DEFAULT '{
 -- sources that disagree. The exception is a date set in Canvas: it stays on even when another
 -- source disagrees (with a note), because a deadline vanishing from the calendar is worse.
 -- Rejected and vanished events are left out.
+-- Events of a course the student has switched off are not in the view at all, so they leave the
+-- Dates screen and the feed the moment the course is switched off and return when it is switched
+-- back on (SRS Ingest.Course.Select); nothing is deleted (Ingest.Course.Retain).
 CREATE OR REPLACE VIEW event_view AS
   SELECT e.id, e.user_id, e.course_id, c.code AS course_code, c.name AS course_name, c.time_zone,
          coalesce(e.user_title, e.title) AS title, e.type,
@@ -235,7 +238,7 @@ CREATE OR REPLACE VIEW event_view AS
          (e.user_status IS DISTINCT FROM 'rejected' AND (NOT e.gone OR e.user_status IS NOT DISTINCT FROM 'confirmed')
            AND ((e.confidence <> 'low' AND (NOT e.conflict OR e.canvas_dated)) OR e.user_status IS NOT DISTINCT FROM 'confirmed')) AS on_calendar,
          e.canvas_dated
-  FROM events e JOIN courses c ON c.id = e.course_id;
+  FROM events e JOIN courses c ON c.id = e.course_id AND c.enabled;
 `;
 
 export function connect(url = process.env.DATABASE_URL ?? 'postgres://easel:easel@localhost:5433/easel'): Sql {
