@@ -10,3 +10,6 @@ assigment references/
 data-test/
 tests/browser/screenshots/
 tests/browser/results/
+
+# Coverage report (npm run coverage)
+coverage/

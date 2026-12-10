@@ -477,3 +477,7 @@ createServer((req, res) => {
     json(res, { error: 'Something went wrong on the server' }, 500);
   });
 }).listen(PORT, HOST, () => console.log(`Easel on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`));
+
+// Exit cleanly when asked to stop (docker stop, Ctrl-C, the test suite), so buffered output and
+// coverage data are written instead of being lost to the default signal death.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => process.exit(0));

@@ -21,7 +21,8 @@
     "refresh": "npm run -s sync && npm run -s convert && npm run -s reconcile",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\"",
-    "test:browser": "node --disable-warning=ExperimentalWarning --test \"tests/browser/*.browser.ts\""
+    "test:browser": "node --disable-warning=ExperimentalWarning --test \"tests/browser/*.browser.ts\"",
+    "coverage": "c8 --reporter=text --reporter=html --reports-dir=coverage --include=\"src/**\" --all --src=src node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -29,6 +30,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "axe-core": "^4.14.1",
+    "c8": "^12.0.0",
     "playwright-core": "^1.65.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
