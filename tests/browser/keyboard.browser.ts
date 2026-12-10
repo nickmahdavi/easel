@@ -267,11 +267,14 @@ test('TC-INT-06 [stand-in] To review with two dates: "Not a real date" on the fi
   await top(page);
   assert.ok((await tabUntil(page, named(/^Not a real date: Homework 1$/, 'list'), { max: 40 })) > 0, '"Not a real date: Homework 1" can be reached');
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.querySelectorAll('.event-row').length === 1);
+  // The removed date stays in its place with "Undo", which takes focus, so a slip is one key press from being put right (issue 46).
+  await page.locator('.event-row [data-undo]').waitFor();
   await land(page);
   const heard = await said(page);
-  if (heard.join('|') !== 'Removed Homework 1.') problems.push(`live region after "Not a real date": ${JSON.stringify(heard)}`);
-  if (!(await focusIs(page, 'main h1'))) problems.push(`focus after "Not a real date" is on ${await where(page)}`);
+  if (heard.join('|') !== 'Removed Homework 1. Undo is available.') problems.push(`live region after "Not a real date": ${JSON.stringify(heard)}`);
+  if (!(await focusIs(page, '.event-row [data-undo]'))) problems.push(`focus after "Not a real date" is on ${await where(page)}, not on "Undo"`);
+  const undo = await stop(page);
+  if (undo?.name !== 'Undo removing Homework 1') problems.push(`the button in focus is named "${undo?.name}", not "Undo removing Homework 1"`);
   await page.keyboard.press('Tab');
   const next = await stop(page);
   rec('To review, two dates: after removing the first, the next Tab lands on', next ? `${next.pane}: "${next.name}"` : 'nothing');
