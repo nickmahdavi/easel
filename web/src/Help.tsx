@@ -50,7 +50,8 @@ export const TOPICS: Topic[] = [
     title: 'To review',
     body: [
       'To review lists the dates Easel is not sure about: wording like "tentatively" or "subject to change", a document that looks like it is from another term, or two sources that give different dates for the same thing.',
-      '"Confirm" keeps the date and adds it to your calendar link. "Not a real date" removes it. You can undo either from the date\'s own page.',
+      '"Confirm" keeps the date and adds it to your calendar link. "Not a real date" removes it, and "Undo" on the same row brings it straight back.',
+      'Everything you have removed is listed under "Rejected dates" at the bottom of To review, where "Restore" puts a date back. You can also undo a decision from the date\'s own page.',
     ],
     steps: [
       { title: 'Dates Easel is unsure about', text: 'These came from vague wording, an old document, or sources that disagree with each other.' },

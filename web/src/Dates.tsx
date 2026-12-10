@@ -205,14 +205,36 @@ function EventList({ events, pigment, selected, view, actions }: PaneProps & { v
   );
 }
 
-export function ReviewPane({ events, pigment, selected, onDecide }: PaneProps & { onDecide: (id: number, status: 'confirmed' | 'rejected') => void }) {
-  const queue = events.filter((e) => e.needs_review);
+export function ReviewPane({ events, pigment, selected, onDecide }: PaneProps & { onDecide: (id: number, status: 'confirmed' | 'rejected' | null) => Promise<unknown> }) {
+  // Dates removed on this visit stay in their place with an Undo, so a slip is one press away from being put right.
+  const [justRemoved, setJustRemoved] = useState<number[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  const queue = events.filter((e) => e.needs_review || (e.user_status === 'rejected' && justRemoved.includes(e.id)));
+  const rejected = events.filter((e) => e.user_status === 'rejected' && !justRemoved.includes(e.id));
+
+  /** Says what happened only once Easel has saved it; says what went wrong if it has not. */
+  const decide = async (e: CourseEvent, status: 'confirmed' | 'rejected' | null, said: string, focus: string) => {
+    try {
+      await onDecide(e.id, status);
+      setProblem(null);
+      setJustRemoved((ids) => (status === 'rejected' ? [...ids, e.id] : ids.filter((id) => id !== e.id)));
+      announce(said);
+      focusOn(focus);
+    } catch (err) {
+      const text = errorText(err);
+      if (!text) return;
+      setProblem(`Easel couldn't save your decision about ${e.title}: ${text}. Try again.`);
+      announce(`Easel couldn't save your decision about ${e.title}. Try again.`);
+    }
+  };
+
   return (
     <>
       <header className="plain-head">
         <h1>To review</h1>
         <p>Dates Easel isn't sure about. They stay off your calendar until you confirm them, except a date set in Canvas, which stays on with a note that your sources disagree.</p>
       </header>
+      {problem && <p className="notice pane-notice">{problem}</p>}
       {queue.length === 0 ? (
         <div className="empty quiet">
           <p>Nothing to review. Easel is confident about every date it found.</p>
@@ -223,32 +245,45 @@ export function ReviewPane({ events, pigment, selected, onDecide }: PaneProps & 
           pigment={pigment}
           selected={selected}
           view="review"
-          actions={(e) => (
-            <span className="row-actions">
-              <button
-                aria-label={`Confirm ${e.title}`}
-                onClick={() => {
-                  onDecide(e.id, 'confirmed');
-                  // The row leaves the list, taking focus with it; put it somewhere sensible and say what happened.
-                  announce(`Confirmed ${e.title}. It is now on your calendar.`);
-                  focusOn('main h1');
-                }}
-              >
-                Confirm
-              </button>
-              <button
-                aria-label={`Not a real date: ${e.title}`}
-                onClick={() => {
-                  onDecide(e.id, 'rejected');
-                  announce(`Removed ${e.title}.`);
-                  focusOn('main h1');
-                }}
-              >
-                Not a real date
-              </button>
-            </span>
-          )}
+          actions={(e) =>
+            e.user_status === 'rejected' ? (
+              <span className="row-actions">
+                <button data-undo={e.id} aria-label={`Undo removing ${e.title}`} onClick={() => decide(e, null, `${e.title} is back in To review.`, 'main h1')}>
+                  Undo
+                </button>
+              </span>
+            ) : (
+              <span className="row-actions">
+                {/* A confirmed row leaves the list, taking focus with it; put focus somewhere sensible and say what happened. */}
+                <button aria-label={`Confirm ${e.title}`} onClick={() => decide(e, 'confirmed', `Confirmed ${e.title}. It is now on your calendar.`, 'main h1')}>
+                  Confirm
+                </button>
+                <button aria-label={`Not a real date: ${e.title}`} onClick={() => decide(e, 'rejected', `Removed ${e.title}. Undo is available.`, `[data-undo="${e.id}"]`)}>
+                  Not a real date
+                </button>
+              </span>
+            )
+          }
         />
+      )}
+      {rejected.length > 0 && (
+        <details className="rejected-dates">
+          <summary>Rejected dates ({rejected.length})</summary>
+          <p className="muted">Dates you said were not real. They are off your calendar and stay off unless you restore them.</p>
+          <EventList
+            events={rejected}
+            pigment={pigment}
+            selected={selected}
+            view="review"
+            actions={(e) => (
+              <span className="row-actions">
+                <button aria-label={`Restore ${e.title}`} onClick={() => decide(e, null, `Restored ${e.title}.`, '.rejected-dates summary')}>
+                  Restore
+                </button>
+              </span>
+            )}
+          />
+        </details>
       )}
     </>
   );

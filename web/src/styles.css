@@ -270,3 +270,6 @@ a.pill:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
 .intro .notice { font-size: 14px; }
 .empty .actions { padding-top: 14px; }
 .empty .muted { padding-top: 14px; font-size: 14px; }
+.rejected-dates { margin-top: 18px; border-top: 1px solid var(--line); }
+.rejected-dates summary { padding: 14px 20px; font-weight: 500; cursor: pointer; }
+.rejected-dates > p { padding: 0 20px 4px; max-width: 60ch; }
