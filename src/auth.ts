@@ -22,8 +22,8 @@ export const config = () => ({
   domain: process.env.EASEL_ALLOWED_DOMAIN ?? 'case.edu',
   googleId: process.env.GOOGLE_CLIENT_ID,
   googleSecret: process.env.GOOGLE_CLIENT_SECRET,
-  /** Development and tests only: sign in as any address in the domain without Google. Never set in production. */
-  devLogin: process.env.EASEL_DEV_LOGIN === '1',
+  /** Development and tests only: sign in as any address in the domain without Google. Has no effect in production. */
+  devLogin: process.env.EASEL_DEV_LOGIN === '1' && process.env.NODE_ENV !== 'production',
   admins: (process.env.EASEL_ADMIN_EMAILS ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
   appUrl: process.env.EASEL_URL ?? `http://localhost:${process.env.PORT ?? 4317}`,
 });

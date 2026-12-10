@@ -61,6 +61,21 @@ test('TC-AUTH-03 (extra) addresses that only look like case.edu are refused', as
   assert.equal((await ctx.sql`SELECT count(*)::int AS n FROM users`)[0].n, 0);
 });
 
+test('TC-AUTH-03 (extra) development sign-in is refused in production even when switched on', async () => {
+  await reset(ctx);
+  await ctx.restartServer({ NODE_ENV: 'production', EASEL_DEV_LOGIN: '1' });
+  try {
+    assert.equal((await (await fetch(`${BASE}/auth/config`)).json()).dev, false, 'the sign-in screen is told development sign-in is off');
+    const res = await new Browser().post('/auth/dev', { email: STUDENT_A });
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /switched off/);
+    assert.equal((await ctx.sql`SELECT 1 FROM users`).length, 0, 'no account was created');
+    assert.match(ctx.serverLog(), /EASEL_DEV_LOGIN=1 is ignored/, 'the server says so when it starts');
+  } finally {
+    await ctx.restartServer();
+  }
+});
+
 test('TC-AUTH-05 sign out of the current session', async () => {
   await reset(ctx);
   const b1 = await signIn(STUDENT_A);

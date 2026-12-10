@@ -25,6 +25,9 @@ const SYNC_PARALLEL = 3;
 const sql = connect();
 await migrate(sql);
 
+// Development sign-in lets anyone in the domain sign in without a password, so a production server never honours it.
+if (process.env.EASEL_DEV_LOGIN === '1' && process.env.NODE_ENV === 'production') console.warn('EASEL_DEV_LOGIN=1 is ignored because NODE_ENV is production: development sign-in stays off.');
+
 class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
