@@ -12,7 +12,8 @@ const clock = (hhmm: string) => new Intl.DateTimeFormat(undefined, { hour: 'nume
 
 export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Props) {
   const [event, setEvent] = useState<Event | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null); // the event could not be loaded
+  const [problem, setProblem] = useState<string | null>(null); // a change could not be saved
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -37,13 +38,17 @@ export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Pro
     try {
       setEvent(await api.updateEvent(id, patch));
       setEditing(false);
-      setError(null);
+      setProblem(null);
       onChanged();
       // The button that was pressed may be gone now; keep focus in the pane and say what happened.
       announce(said);
       focusOn('.detail h1');
     } catch (e) {
-      setError((e as Error).message);
+      // Nothing was saved. The pane, and whatever was typed into the edit form, stay as they are.
+      const text = errorText(e);
+      if (!text) return;
+      setProblem(`Easel couldn't save that: ${text}. Nothing was changed; try again.`);
+      announce(`Easel couldn't save that: ${text}. Nothing was changed.`);
     }
   };
 
@@ -85,6 +90,7 @@ export function EventDetail({ id, pigment, backHref, backLabel, onChanged }: Pro
           {state.label && event.user_status !== 'rejected' ? ` ${state.label}.` : ''}
           {event.edited ? ' You edited this date.' : ''}
         </p>
+        {problem && <p className="notice save-problem">{problem}</p>}
         <div className="actions">
           {event.user_status !== 'confirmed' && (!event.on_calendar || event.needs_review) ? <button className="primary" onClick={() => save({ status: 'confirmed' }, 'Confirmed. This date is on your calendar.')}>Confirm this date</button> : null}
           {event.user_status !== 'rejected' && <button onClick={() => save({ status: 'rejected' }, 'Removed. This date is not on your calendar.')}>Not a real date</button>}
