@@ -7,7 +7,7 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { AuthError, config, currentUser, deleteAccount, devLogin, endSession, googleCallback, googleRedirect, startSession, type User } from './auth.ts';
 import { Canvas, CanvasError } from './canvas.ts';
 import { connect, migrate } from './db.ts';
-import { EXTRACTOR_VERSION } from './extract.ts';
+import { EXTRACTOR_VERSION, HOST_DAILY_TOKENS, hostTokensToday } from './extract.ts';
 import { buildFeed, feedToken, userForFeedToken } from './ical.ts';
 import { runPipeline } from './pipeline.ts';
 import { decrypt, encrypt } from './secrets.ts';
@@ -335,7 +335,8 @@ async function adminOverview() {
            coalesce(sum(input_tokens) FILTER (WHERE NOT own_key), 0)::int AS host_input_tokens,
            coalesce(sum(output_tokens) FILTER (WHERE NOT own_key), 0)::int AS host_output_tokens
     FROM extraction_cache`;
-  return { users, ...cache };
+  // The daily limit on the host's key (EASEL_HOST_DAILY_TOKENS; null when there is none) and today's use of it, in tokens.
+  return { users, ...cache, host_daily_limit: HOST_DAILY_TOKENS || null, host_tokens_today: await hostTokensToday(sql) };
 }
 
 const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };

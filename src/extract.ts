@@ -206,12 +206,27 @@ function clean(items: ExtractedItem[]): ExtractedItem[] {
   return items.filter((i) => isDate(i.date)).map((i) => ({ ...i, time: isTime(i.time) ? i.time : null, end_time: isTime(i.end_time) ? i.end_time : null }));
 }
 
+/**
+ * The most tokens (input plus output) that may be charged to the host's key in one UTC day,
+ * across all accounts. Unset or 0: no limit. Accounts with their own key are not affected.
+ */
+export const HOST_DAILY_TOKENS = Math.max(0, Number(process.env.EASEL_HOST_DAILY_TOKENS ?? 0) || 0);
+
+/** Tokens charged to the host's key so far today (UTC), from the answers recorded in the cache. */
+export async function hostTokensToday(sql: Sql): Promise<number> {
+  const [row] = await sql<{ n: number }[]>`
+    SELECT coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0)::int AS n FROM extraction_cache
+    WHERE own_key IS NOT TRUE AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
+  return row.n;
+}
+
 /** The answer is not in the cache and this run may not call the model. Not a failure. */
 class NotCached extends Error {}
 /** The model answered, but in a way that asking again will not change. The document is not sent again. */
 class WillNotRetry extends Error {}
 
-type Payer = { userId: number; ownKey: boolean };
+/** `spent` is today's use of the host key as this run knows it: loaded once, then kept up to date, including requests still in flight. */
+type Payer = { userId: number; ownKey: boolean; spent: number | null; warned: boolean };
 
 /** One request to the model, retried on errors that can pass (rate limits, server errors, dropped connections). */
 async function ask(client: Anthropic, job: Job, part: number) {
@@ -246,7 +261,27 @@ async function extractChunk(sql: Sql, client: () => Anthropic, job: Job, part: n
     return clean(hit.items); // checked again on the way out: the cache may hold answers stored before a rule was tightened
   }
   if (cachedOnly) throw new NotCached('not in the cache; left for a paid run');
-  const response = await ask(client(), job, part);
+  // The host's daily limit. A request is counted at an estimate before it is sent, so requests
+  // running side by side cannot all slip under the limit, and at its real size afterwards.
+  const limited = HOST_DAILY_TOKENS > 0 && !payer.ownKey;
+  const estimate = Math.ceil(job.chunks[part].length / 3.5) + 2000;
+  if (limited) {
+    payer.spent ??= 0;
+    if (payer.spent >= HOST_DAILY_TOKENS) {
+      if (!payer.warned) console.warn(`the host key's daily limit of ${HOST_DAILY_TOKENS} tokens is reached; documents are left unread until tomorrow (UTC)`);
+      payer.warned = true;
+      throw new NotCached("the host key's daily limit is reached; left for tomorrow");
+    }
+    payer.spent += estimate;
+  }
+  let response: Awaited<ReturnType<typeof ask>>;
+  try {
+    response = await ask(client(), job, part);
+  } catch (err) {
+    if (limited) payer.spent! -= estimate; // nothing was charged
+    throw err;
+  }
+  if (limited) payer.spent! += response.usage.input_tokens + response.usage.output_tokens - estimate;
   usage.requests++;
   usage.input += response.usage.input_tokens;
   usage.output += response.usage.output_tokens;
@@ -286,7 +321,9 @@ export async function extractAll(sql: Sql, userId: number, opts: { limit?: numbe
   const apiKey = await apiKeyFor(sql, userId);
   // The SDK's own retries are switched off; `ask` does the retrying the SRS specifies.
   const client = () => (anthropic ??= new Anthropic({ maxRetries: 0, ...(apiKey ? { apiKey } : {}) }));
-  const payer: Payer = { userId, ownKey: Boolean(apiKey) };
+  const payer: Payer = { userId, ownKey: Boolean(apiKey), spent: null, warned: false };
+  // Loaded before any request starts, so that checking the limit and counting a request is one step with nothing awaited in between.
+  if (HOST_DAILY_TOKENS > 0 && !payer.ownKey && !opts.cachedOnly) payer.spent = await hostTokensToday(sql);
   const usage: Usage = { input: 0, output: 0, requests: 0, cached: 0 };
   let items = 0;
   let failed = 0;

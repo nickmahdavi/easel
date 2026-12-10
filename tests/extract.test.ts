@@ -538,6 +538,44 @@ test('TC-EXT-15 (extra) [fake model]: an answer cut off or declined is not asked
   }
 });
 
+test('(extra) [fake model]: the daily limit on the host key stops reading for the day, but not for an account with its own key', async () => {
+  // Each answer from the fake model is charged as 120 tokens, so a limit of 200 allows two.
+  const fake = await startFakeModel();
+  await reset(ctx);
+  await ctx.restartServer({ EASEL_AUTO_EXTRACT: '1', ANTHROPIC_BASE_URL: fake.url, EASEL_HOST_DAILY_TOKENS: '200' });
+  try {
+    const a = await signIn(STUDENT_A);
+    assert.equal((await a.connectCanvas()).error, null);
+    assert.equal(fake.keys.length, 1, 'first check: one document is read, and the rest wait because the limit could be passed');
+    const unread = (await a.json('/api/sync')).unread;
+    assert.ok(unread >= 2, `several documents are still unread (${unread})`);
+    await a.check();
+    assert.equal(fake.keys.length, 2, 'second check: 120 of 200 tokens used, so one more is read');
+    await a.check();
+    assert.equal(fake.keys.length, 2, 'third check: 240 tokens used, nothing more is sent today');
+    assert.match(ctx.serverLog(), /daily limit of 200 tokens is reached/);
+    assert.equal((await a.json('/api/sync')).unread, unread - 1, 'the documents are left unread');
+    const runs = await ctx.sql`SELECT status FROM extraction_runs WHERE status IN ('pending', 'failed')`;
+    assert.equal(runs.length, 0, 'none is recorded as a failure');
+
+    const admin = await signIn(ADMIN);
+    const overview = await admin.json('/api/admin');
+    assert.equal(overview.host_daily_limit, 200);
+    assert.equal(overview.host_tokens_today, 240);
+
+    // An account with its own key is not limited, and what it reads is then free to everyone.
+    await a.post('/api/llm-key', { key: 'sk-ant-test-personal-key-not-real-000000' });
+    await a.check();
+    assert.ok(fake.keys.length > 2, 'the remaining documents are read with the personal key');
+    assert.ok(fake.keys.slice(2).every((k) => k === 'sk-ant-test-personal-key-not-real-000000'));
+    assert.equal((await a.json('/api/sync')).unread, 0);
+    assert.equal((await admin.json('/api/admin')).host_tokens_today, 240, 'none of it was charged to the host');
+  } finally {
+    await ctx.restartServer();
+    await fake.close();
+  }
+});
+
 test('TC-EXT-16 step 1 (conversion only, src/convert.ts called directly): text is extracted from Word, PowerPoint, Excel and plain text', async () => {
   // The Canvas mock cannot add files, so this does not go through a check of Canvas.
   const zip = (files: Record<string, string>) => Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]))));
