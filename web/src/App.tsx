@@ -78,8 +78,12 @@ export function App() {
   const active = (courses ?? []).filter((c) => c.enabled);
   const course = active.find((c) => c.id === route.courseId) ?? null;
 
-  // A new account has nothing to show until Canvas is connected, so it starts in Settings.
-  const view = me && !me.canvas_connected && !courses?.length ? 'settings' : route.view === 'signin' ? 'dates' : route.view;
+  // A new account has nothing to show until Canvas is connected, so it starts in Settings. Help can still be read.
+  const unconnected = Boolean(me && !me.canvas_connected && !courses?.length);
+  const view = unconnected ? (route.view === 'help' ? 'help' : 'settings') : route.view === 'signin' ? 'dates' : route.view;
+  // What the open detail pane shows of its event, so the pane reloads when a row action changes it.
+  const openEvent = isEventView ? events.find((e) => e.id === route.sourceId) : undefined;
+  const openStamp = openEvent ? [openEvent.user_status, openEvent.title, openEvent.date, openEvent.time, openEvent.on_calendar, openEvent.needs_review].join('|') : '';
 
   const onePane = view === 'settings' || view === 'help';
 
@@ -139,20 +143,27 @@ export function App() {
         {spoken}
       </p>
       <nav className="rail" aria-label="Main">
-        <a className="brand" href="#/dates">
+        <a className="brand" href={unconnected ? '#/settings' : '#/dates'}>
           Easel
         </a>
-        <a className="rail-link" href="#/dates" aria-current={view === 'dates' ? 'page' : undefined}>
-          <span>Dates</span>
-        </a>
-        <a className="rail-link" href="#/review" aria-current={view === 'review' ? 'page' : undefined}>
-          <span>To review</span>
-          {toReview > 0 && <span className="count">{toReview}</span>}
-        </a>
-        <a className="rail-link" href="#/changes" aria-current={view === 'changes' ? 'page' : undefined}>
-          <span>What changed</span>
-          {changes.length > 0 && <span className="count">{changes.length}</span>}
-        </a>
+        {unconnected ? (
+          // Nothing to open yet: say so, instead of links that lead nowhere.
+          <p className="rail-note">Dates, To review and What changed appear here once Canvas is connected.</p>
+        ) : (
+          <>
+            <a className="rail-link" href="#/dates" aria-current={view === 'dates' ? 'page' : undefined}>
+              <span>Dates</span>
+            </a>
+            <a className="rail-link" href="#/review" aria-current={view === 'review' ? 'page' : undefined}>
+              <span>To review</span>
+              {toReview > 0 && <span className="count">{toReview}</span>}
+            </a>
+            <a className="rail-link" href="#/changes" aria-current={view === 'changes' ? 'page' : undefined}>
+              <span>What changed</span>
+              {changes.length > 0 && <span className="count">{changes.length}</span>}
+            </a>
+          </>
+        )}
         <h2 className="rail-heading">Courses</h2>
         <ul className="course-list">
           {active.map((c) => (

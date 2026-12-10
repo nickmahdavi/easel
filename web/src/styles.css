@@ -253,7 +253,7 @@ a.pill:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
   .row-actions { padding: 0 16px 10px 17px; }
   .rail { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px 12px; gap: 4px; }
   .brand { padding: 0 10px 0 4px; font-size: 22px; }
-  .rail-heading, .course-name, .sync p { display: none; }
+  .rail-heading, .course-name, .sync p, .rail-note { display: none; }
   .course-list { display: flex; flex-wrap: wrap; gap: 4px; }
   .sync { margin: 0 0 0 auto; padding: 0; }
   .list-pane { border: 0; }
@@ -262,3 +262,6 @@ a.pill:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
   .detail .back { position: static; display: inline-block; }
   .course-head h1 { font-size: 36px; }
 }
+
+/* Failures shown beside what failed, and the rail of an account with no Canvas yet */
+.rail-note { font-size: 13px; color: var(--muted); padding: 8px; max-width: 28ch; }
