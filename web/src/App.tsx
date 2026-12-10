@@ -213,9 +213,16 @@ export function App() {
       <main className="list-pane" id="content" tabIndex={-1}>
         {introFor && <Intro key={introFor} screen={introFor} onDone={() => api.introSeen(introFor).then((m) => (setMe(m), focusOn('main')))} />}
         {error ? (
-          <div className="empty">
-            <h2>Can't reach the Easel server</h2>
-            <p>{error}. Start it with <code>npm run dev</code> and reload.</p>
+          <div className="empty" role="alert">
+            <h2>{unreachable ? 'Easel can\u2019t be reached' : 'Something went wrong'}</h2>
+            <p>{unreachable ? 'Check your connection, then try again.' : `Easel couldn\u2019t load your courses and dates (${error}). Try again in a moment.`}</p>
+            <div className="actions">
+              <button className="primary" onClick={() => setVersion((v) => v + 1)}>Try again</button>
+            </div>
+            {/* For whoever is running Easel on their own computer; a student on the hosted site never sees it. */}
+            {unreachable && ['localhost', '127.0.0.1'].includes(location.hostname) && (
+              <p className="muted">Running Easel yourself? Start the server with <code>npm run dev</code>.</p>
+            )}
           </div>
         ) : view === 'help' ? (
           <Help section={route.section ?? null} signedOut={false} />
