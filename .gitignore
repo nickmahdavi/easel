@@ -13,3 +13,6 @@ tests/browser/results/
 
 # Coverage report (npm run coverage)
 coverage/
+
+# The README is part of the repository
+!README.md
