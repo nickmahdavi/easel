@@ -141,21 +141,33 @@ async function syncStatus(userId: number) {
 // SRS 3.2 (Ingest.Download.Query): a change in Canvas shows in Easel within 60 minutes.
 // Each user is checked again once SYNC_EVERY_MS has passed since their last check started,
 // longest-waiting first, a few at a time. With the default of 45 minutes that leaves 15 for
-// waiting in the queue and for the check itself.
+// waiting in the queue and for the check itself. Record scheduled attempts before starting
+// them so a check that fails before creating a sync run still yields its place in line.
 if (SYNC_EVERY_MS > 0) {
+  let selecting = false;
   setInterval(async () => {
+    const free = SYNC_PARALLEL - syncing.size;
+    if (selecting || free <= 0) return;
+    selecting = true;
     try {
-      const free = SYNC_PARALLEL - syncing.size;
-      if (free <= 0) return;
       const due = await sql<{ id: number }[]>`
-        SELECT u.id FROM users u
-        LEFT JOIN LATERAL (SELECT max(started_at) AS at FROM sync_runs y WHERE y.user_id = u.id) last ON true
-        WHERE u.canvas_token_enc IS NOT NULL AND u.canvas_error IS NULL
-          AND (last.at IS NULL OR last.at < now() - make_interval(secs => ${SYNC_EVERY_MS / 1000}))
-        ORDER BY last.at NULLS FIRST LIMIT ${free}`;
+        WITH due AS (
+          SELECT u.id FROM users u
+          LEFT JOIN LATERAL (SELECT max(started_at) AS at FROM sync_runs y WHERE y.user_id = u.id) last ON true
+          CROSS JOIN LATERAL (SELECT greatest(last.at, u.last_scheduled_sync_attempt_at) AS at) attempt
+          WHERE u.canvas_token_enc IS NOT NULL AND u.canvas_error IS NULL
+            AND u.id <> ALL(${`{${[...syncing.keys()].join(',')}}`}::integer[])
+            AND (attempt.at IS NULL OR attempt.at < now() - make_interval(secs => ${SYNC_EVERY_MS / 1000}))
+          ORDER BY attempt.at NULLS FIRST, u.id LIMIT ${free}
+        )
+        UPDATE users u SET last_scheduled_sync_attempt_at = now()
+        FROM due WHERE u.id = due.id
+        RETURNING u.id`;
       for (const u of due) startSync(u.id).catch((err) => console.error(`scheduled sync for user ${u.id} could not start:`, err));
     } catch (err) {
       console.error('scheduled sync could not start:', err);
+    } finally {
+      selecting = false;
     }
   }, Math.min(60_000, SYNC_EVERY_MS)).unref();
 }
